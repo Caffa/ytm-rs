@@ -2,19 +2,27 @@
 title: ytm-rs
 one_liner: YouTube Music in a fast, native desktop app — built in Rust with egui and rodio, no Electron, ~130 MB while playing.
 status: active
-updated: 2026-11-27
+updated: 2026-11-30
 discord_channel: https://discord.com/channels/1486966847810043924/1575787700148113408
 ---
 
 ## Where it stands
 
 - Fork of upstream grapedjuice/ytm-rs (origin https://github.com/Caffa/ytm-rs); both upstream PRs are merged — #441 stops the lyrics-verification window stealing keyboard focus on song change, #442 opens the challenge window centered on its screen. The maintainer kept this fork's centering/frame-delta math in the #442 merge but dropped the side-screen placement and YTM_HIDE_CHALLENGE, adding macOS points-based positioning and a Linux saturating_sub instead.
-- Fork main is synced to upstream main (a69c30a); the merged PR branches are deleted on the fork, and personal/quiet-challenge is kept for history.
-- Installed app /Applications/ytm-rs.app runs the personal-only branch personal/side-screen (e8f7bfa = upstream main + side-screen challenge-window placement, no hide env) — a fork of official 0.4.0, built with a portable.txt marker and an ad-hoc re-sign so settings live in /Applications/data, not ~/Library/Application Support.
+- Upstream main has moved past the sync point (a69c30a → 36fce02, ~20 commits), none touching src/turnstile.rs — nothing new to port there; the merged PR branches are deleted on the fork, and personal/quiet-challenge is kept for history.
+- Installed app /Applications/ytm-rs.app runs the personal-only branch personal/side-screen (880a79f = upstream main plus side-screen challenge-window placement, no hide env, and a borderless decorations-off challenge window) — a fork of official 0.4.0, built with a portable.txt marker and an ad-hoc re-sign so settings live in /Applications/data, not ~/Library/Application Support.
 - To update the installed app later: rebase personal/side-screen onto upstream main and rebuild.
-- Research memo: `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-focus-steal-on-song-change.md`.
+- Research memos: `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-turnstile-side-screen-extra-top-line.md` (extra top line diagnosis) and `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-focus-steal-on-song-change.md` (focus steal).
 
 ## Log
+
+### 2026-11-30 — Extra top line diagnosed; borderless challenge window installed
+
+Upstream main gained ~20 commits (a69c30a → 36fce02), none touching src/turnstile.rs, so there are no new fixes to port there. The "extra line at the top" Pamela reported on her installed side-screen build was diagnosed (research memo at `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-turnstile-side-screen-extra-top-line.md`) as the window's own inactive macOS title bar plus hairline drawn over the transparent Turnstile page — always present upstream too, first visible in this build — and the positioning math was verified correct (both her displays are 2560×1440 @ 1.0; a latent mixed-scale tao quirk is noted in the memo). Fixed on personal/side-screen with commit 880a79f: `.with_decorations(false)` makes the challenge window borderless; the analytic review approved it and the child window auto-closes on all paths, so no close button was lost. The app was rebundled and installed to /Applications/ytm-rs.app (codesign strict pass, portable data intact).
+
+Next: rebase personal/side-screen onto upstream main and rebuild when upstream changes make it worthwhile.
+
+https://discord.com/channels/1486966847810043924/1575787700148113408
 
 ### 2026-11-27 — Both PRs merged upstream; personal side-screen build installed
 
