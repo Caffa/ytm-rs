@@ -805,7 +805,7 @@ mod mac {
     use std::sync::atomic::{AtomicPtr, Ordering};
 
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
+    use objc2_app_kit::{NSColor, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
     use objc2_foundation::{NSPoint, NSString, NSUserDefaults};
 
     static VIEW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -868,6 +868,19 @@ mod mac {
         let o = holder.frame().origin;
         let dy = if frame_view.isFlipped() { down } else { -down };
         holder.setFrameOrigin(NSPoint::new(o.x + dx, o.y + dy));
+        // macOS 26 draws titlebar chrome over the full-size-content window too, and
+        // composites its light backing beneath the GL surface when it lays the window out
+        // again: the grey line at the top edge, and a white flash on the repaints that
+        // move the lights (#383). No separator, and a backing as dark as the app's own:
+        // the colour is the renderer's clear colour (App::clear_color's rgb 12, 12, 12),
+        // so what the system composites in is never lighter than what's already there.
+        window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            12.0 / 255.0,
+            12.0 / 255.0,
+            12.0 / 255.0,
+            1.0,
+        )));
         true
     }
 
