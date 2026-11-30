@@ -10,11 +10,19 @@ discord_channel: https://discord.com/channels/1486966847810043924/15757877001481
 
 - Fork of upstream grapedjuice/ytm-rs (origin https://github.com/Caffa/ytm-rs); both upstream PRs are merged — #441 stops the lyrics-verification window stealing keyboard focus on song change, #442 opens the challenge window centered on its screen. The maintainer kept this fork's centering/frame-delta math in the #442 merge but dropped the side-screen placement and YTM_HIDE_CHALLENGE, adding macOS points-based positioning and a Linux saturating_sub instead.
 - Upstream main has moved past the sync point (a69c30a → 36fce02, ~20 commits), none touching src/turnstile.rs — nothing new to port there; the merged PR branches are deleted on the fork, and personal/quiet-challenge is kept for history.
-- Installed app /Applications/ytm-rs.app runs the personal-only branch personal/side-screen (880a79f = upstream main plus side-screen challenge-window placement, no hide env, and a borderless decorations-off challenge window) — a fork of official 0.4.0, built with a portable.txt marker and an ad-hoc re-sign so settings live in /Applications/data, not ~/Library/Application Support.
+- Installed app /Applications/ytm-rs.app runs the personal-only branch personal/side-screen (f5fd781 = 880a79f plus the title-bar fix — separator removed unconditionally and a mode-aware window backing: opaque dark in window modes, NSColor::clearColor in the mini-player pill so its transparency survives) — a fork of official 0.4.0, built with a portable.txt marker and an ad-hoc re-sign so settings live in /Applications/data, not ~/Library/Application Support. Still to verify live on the running build: the pill stays see-through and the main window's top row renders without the white flash.
 - To update the installed app later: rebase personal/side-screen onto upstream main and rebuild.
-- Research memos: `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-turnstile-side-screen-extra-top-line.md` (extra top line diagnosis) and `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-focus-steal-on-song-change.md` (focus steal).
+- Research memos: `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-macos-grey-line-and-flicker-2026-11-30.md` (main-window grey line + white flicker), `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-turnstile-side-screen-extra-top-line.md` (extra top line diagnosis) and `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-focus-steal-on-song-change.md` (focus steal).
 
 ## Log
+
+### 2026-11-30 — Main-window grey line and white flash fixed
+
+The grey top line and white flicker Pamela reported on the MAIN music window (the challenge-window line fixed earlier the same day was a separate issue) got its own research memo (`/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-macos-grey-line-and-flicker-2026-11-30.md`): the root cause is macOS 26 titlebar chrome drawn over the borderless window — the still-unfixed upstream issue grapedjuice/ytm-rs#383 — plus the light AppKit backing compositing under the GL surface. Fixed on personal/side-screen in two rounds: 0735b9a (separator None + opaque 12,12,12 backing), then f5fd781 after the deep review caught that the opaque backing killed the mini-player pill's transparency — the final fix is a mode-aware backing (opaque dark in window modes, NSColor::clearColor in pill mode, matching vendored winit's creation invariant), applied via set_backing with AtomicU8 change detection before the mask early-returns; the separator fix is unconditional. The build was installed to /Applications/ytm-rs.app (SWAP-OK, running). Upstream sits at 36fce02 and beyond with no turnstile or titlebar fixes, so nothing new to port and the rebase stays a later, feature-driven task.
+
+Next: verify live that the pill is still see-through and the main window's top row renders flash-free.
+
+https://discord.com/channels/1486966847810043924/1575787700148113408
 
 ### 2026-11-30 — Extra top line diagnosed; borderless challenge window installed
 
