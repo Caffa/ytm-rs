@@ -1988,8 +1988,10 @@ impl eframe::App for App {
         let covered = !self.fullscreen && np >= 1.0;
         titlebar::set_fullscreen(&ctx, self.fullscreen);
         titlebar::set_classic(&ctx, self.classic_titlebar);
-        // Mid-switch to or from the mini player, the frame stays as it is.
-        titlebar::sync(&ctx, (layout != mini::Layout::Blank).then_some(layout == mini::Layout::Full));
+        // Mid-switch to or from the mini player, the frame stays as it is. The pill
+        // decides the window backing too: it's the same test the renderer's clear colour
+        // (App::clear_color) uses, so the two can't disagree.
+        titlebar::sync(&ctx, (layout != mini::Layout::Blank).then_some(layout == mini::Layout::Full), self.mini.pill_showing());
         dev::dev_memory(&ctx, now);
         dev::dev_probe(&ctx);
         if layout == mini::Layout::Mini && mini::video_active() {

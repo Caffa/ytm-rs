@@ -409,13 +409,14 @@ pub fn below_lights(ctx: &egui::Context) -> f32 {
 /// Once a frame, before drawing: macOS keeps the traffic lights on the app's top row, and
 /// Windows forgets where the maximize button was until it's drawn again (not in the mini
 /// player or full screen). `full`: the full window is up (the mini player keeps the
-/// system's title strip), None while switching between them.
+/// system's title strip), None while switching between them. `pill`: the mini player is
+/// the see-through pill, whose window's backing has to be the clear one.
 ///
 /// macOS puts them back where its own title strip would have them when it lays the
 /// window out again (resized, full screen left, the frame back after the mini player),
 /// and that can come after the frame drawn for the change. So for a moment after one,
 /// it's looked at again a few times a second, until they stay put.
-pub fn sync(ctx: &egui::Context, full: Option<bool>) {
+pub fn sync(ctx: &egui::Context, full: Option<bool>, pill: bool) {
     #[cfg(windows)]
     frame::snap_forget();
     #[cfg(target_os = "macos")]
@@ -424,14 +425,14 @@ pub fn sync(ctx: &egui::Context, full: Option<bool>) {
         let (now, state) = ctx.input(|i| (i.time, (i.viewport().inner_rect.map(|r| r.size()), i.viewport().fullscreen, i.focused)));
         let (last, until) = ctx.data(|d| d.get_temp::<((Option<egui::Vec2>, Option<bool>, bool), f64)>(id)).map_or((None, 0.0), |(l, u)| (Some(l), u));
         let until = if last != Some(state) { now + 1.0 } else { until };
-        let moved = full.is_some_and(|full| mac::sync(full, f64::from(HEIGHT) / 2.0, f64::from(LIGHTS_X)));
+        let moved = full.is_some_and(|full| mac::sync(full, pill, f64::from(HEIGHT) / 2.0, f64::from(LIGHTS_X)));
         let until = if moved { until.max(now + 0.5) } else { until };
         ctx.data_mut(|d| d.insert_temp(id, (state, until)));
         if now < until {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
-    let _ = (ctx, full);
+    let _ = (ctx, full, pill);
 }
 
 /// Move the window by `rect` where nothing else on it takes the pointer; double-click
@@ -802,7 +803,7 @@ pub fn set_view(ns_view: *mut std::ffi::c_void) {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSColor, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
@@ -816,8 +817,9 @@ mod mac {
 
     /// Put the traffic lights' left edge at `left` and their middle `center_y` down from
     /// the window's top; or, not `full` (the mini player), give the window its title strip
-    /// back. Whether anything had to change.
-    pub fn sync(full: bool, center_y: f64, left: f64) -> bool {
+    /// back. `pill`: the mini player is the see-through pill, whose window's backing has
+    /// to be the clear one (see `set_backing`). Whether anything had to change.
+    pub fn sync(full: bool, pill: bool, center_y: f64, left: f64) -> bool {
         let ptr = VIEW.load(Ordering::Relaxed);
         if ptr.is_null() || MainThreadMarker::new().is_none() {
             return false;
@@ -826,14 +828,15 @@ mod mac {
         // calls this, and used on the main thread.
         let view = unsafe { &*(ptr as *const NSView) };
         let Some(window) = view.window() else { return false };
+        let backed = set_backing(&window, pill);
         let mask = window.styleMask();
         // Borderless is the mini player; full screen has macOS's own top, sliding down.
         if !mask.contains(NSWindowStyleMask::Titled) || mask.contains(NSWindowStyleMask::FullScreen) {
-            return false;
+            return backed;
         }
         if !full {
             if !mask.contains(NSWindowStyleMask::FullSizeContentView) {
-                return false;
+                return backed;
             }
             // macOS lays the strip out afresh, the buttons back in their usual place.
             set_mask(&window, mask & !NSWindowStyleMask::FullSizeContentView);
@@ -871,16 +874,44 @@ mod mac {
         // macOS 26 draws titlebar chrome over the full-size-content window too, and
         // composites its light backing beneath the GL surface when it lays the window out
         // again: the grey line at the top edge, and a white flash on the repaints that
-        // move the lights (#383). No separator, and a backing as dark as the app's own:
-        // the colour is the renderer's clear colour (App::clear_color's rgb 12, 12, 12),
-        // so what the system composites in is never lighter than what's already there.
+        // move the lights (#383). No separator, and the backing is the mode's (see
+        // `set_backing`), so what the system composites in is never lighter than what's
+        // already there.
         window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
-        window.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-            12.0 / 255.0,
-            12.0 / 255.0,
-            12.0 / 255.0,
-            1.0,
-        )));
+        true
+    }
+
+    /// What the window's backing was last set to here. Never what winit put there when it
+    /// made the window (the clear one when it's see-through, its own light one
+    /// otherwise), so the first sync sets the right one for the mode however the window
+    /// was made.
+    static BACKING: AtomicU8 = AtomicU8::new(NOT_SET);
+
+    const NOT_SET: u8 = 0;
+    const CLEAR: u8 = 1;
+    const OPAQUE: u8 = 2;
+
+    /// Give the window a backing that is what the renderer clears to for the mode: the
+    /// pill's window is see-through, its OpenGL margins clear to alpha 0 and composite
+    /// over whatever the window has behind them — an opaque backing there kills the
+    /// pill's transparency for the rest of the session, and nothing puts winit's clear
+    /// one back once it's gone (egui's ViewportCommand::Transparent only fires when the
+    /// window's made). The windowed modes want the opaque rgb(12, 12, 12) of
+    /// `App::clear_color`, so what macOS composites in beneath the GL surface when it
+    /// lays the window out (#383) is never lighter than what's already there. The clear
+    /// one is exactly what winit gives a see-through window when it makes it (its
+    /// `window_delegate.rs`, `set_transparent`). Whether the backing had to change.
+    fn set_backing(window: &NSWindow, pill: bool) -> bool {
+        let want = if pill { CLEAR } else { OPAQUE };
+        if BACKING.swap(want, Ordering::Relaxed) == want {
+            return false;
+        }
+        let color = if pill {
+            NSColor::clearColor()
+        } else {
+            NSColor::colorWithSRGBRed_green_blue_alpha(12.0 / 255.0, 12.0 / 255.0, 12.0 / 255.0, 1.0)
+        };
+        window.setBackgroundColor(Some(&color));
         true
     }
 
