@@ -808,7 +808,7 @@ mod mac {
     use objc2::MainThreadMarker;
     use objc2::runtime::{AnyClass, NSObjectProtocol};
     use objc2_app_kit::{NSColor, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
-    use objc2_foundation::{NSClassFromString, NSPoint, NSString, NSUserDefaults};
+    use objc2_foundation::{NSClassFromString, NSPoint, NSRect, NSString, NSUserDefaults};
 
     static VIEW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -824,6 +824,9 @@ mod mac {
         let view = unsafe { &*(ns_view as *const NSView) };
         if let Some(window) = view.window() {
             hide_separator(&window);
+            // TEMPORARY DIAGNOSTIC (#383): the tree at launch, before Tahoe lays the
+            // titlebar chrome out. Remove with the dump (see `view_tree_dump`).
+            view_tree_dump(&window, "init");
         }
     }
 
@@ -901,6 +904,14 @@ mod mac {
         // already there.
         window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
         hide_separator(&window);
+        // TEMPORARY DIAGNOSTIC (#383): the tree on the first two lights-moved events,
+        // after Tahoe has laid the titlebar chrome out. Remove with the dump (see
+        // `view_tree_dump`).
+        let n = SYNC_DUMPS.load(Ordering::Relaxed);
+        if n < 2 {
+            SYNC_DUMPS.store(n + 1, Ordering::Relaxed);
+            view_tree_dump(&window, if n == 0 { "sync1" } else { "sync2" });
+        }
         true
     }
 
@@ -948,24 +959,99 @@ mod mac {
     /// calls in `sync`). Whether anything was hidden.
     fn hide_separator(window: &NSWindow) -> bool {
         let Some(class) = NSClassFromString(&NSString::from_str("NSTitlebarSeparatorView")) else {
+            log::info!("[viewtree] hide_separator: NSTitlebarSeparatorView class not found");
             return false;
         };
         let Some(content) = window.contentView() else { return false };
         // SAFETY: AppKit's own views, kept alive by the window for as long as this runs.
         let Some(frame) = (unsafe { content.superview() }) else { return false };
-        hide_separators(&frame, class)
+        let mut found = Vec::new();
+        let hidden = hide_separators(&frame, class, &mut found);
+        // TEMPORARY DIAGNOSTIC (#383): what the hide actually matched. Remove with the
+        // dump (see `view_tree_dump`).
+        let frames = found.iter().map(|f| frame_desc(*f)).collect::<Vec<_>>().join("; ");
+        log::info!("[viewtree] hide_separator: {} separator views found [{frames}]", found.len());
+        hidden
     }
 
-    /// Hide every separator view at or below `view`. Whether anything was hidden.
-    fn hide_separators(view: &NSView, class: &AnyClass) -> bool {
+    /// Hide every separator view at or below `view`, their frames collected into
+    /// `found` (TEMPORARY DIAGNOSTIC #383). Whether anything was hidden.
+    fn hide_separators(view: &NSView, class: &AnyClass, found: &mut Vec<NSRect>) -> bool {
         let mut hidden = view.isKindOfClass(class);
         if hidden {
+            found.push(view.frame());
             view.setHidden(true);
         }
         for sub in view.subviews().iter() {
-            hidden |= hide_separators(&sub, class);
+            hidden |= hide_separators(&sub, class, found);
         }
         hidden
+    }
+
+    // TEMPORARY DIAGNOSTIC (#383): the grey hairline at the top of the window on
+    // macOS 26 isn't pinned down yet (NSTitlebarSeparatorView may be the wrong
+    // suspect), so the window's whole view tree is logged: at launch ("init") and on
+    // the first two lights-moved events ("sync1", "sync2"). Grep the log for
+    // "[viewtree]". Remove this whole section once the logs have been parsed.
+
+    /// How many lights-moved dumps have run; `sync` stops after two.
+    static SYNC_DUMPS: AtomicU8 = AtomicU8::new(0);
+
+    /// Whether the separator class's presence has been logged. Once.
+    static SEPARATOR_CLASS_LOGGED: std::sync::Once = std::sync::Once::new();
+
+    /// Log the window's view tree: its content view, then the frame view that holds it,
+    /// and everything below (at most six levels deep), one line per view.
+    fn view_tree_dump(window: &NSWindow, tag: &str) {
+        SEPARATOR_CLASS_LOGGED.call_once(|| {
+            match NSClassFromString(&NSString::from_str("NSTitlebarSeparatorView")) {
+                Some(_) => log::info!("[viewtree:{tag}] NSTitlebarSeparatorView class: found"),
+                None => log::info!("[viewtree:{tag}] NSTitlebarSeparatorView class: NOT found"),
+            }
+        });
+        let Some(content) = window.contentView() else {
+            log::info!("[viewtree:{tag}] window has no content view");
+            return;
+        };
+        log::info!("[viewtree:{tag}] contentView {}", view_desc(&content));
+        // SAFETY: AppKit's own view, kept alive by the window for as long as this runs.
+        match unsafe { content.superview() } {
+            Some(frame_view) => dump_tree(&frame_view, 0, tag),
+            None => dump_tree(&content, 0, tag),
+        }
+    }
+
+    /// Log `view` at `depth` and recurse into its subviews, the depth capped.
+    fn dump_tree(view: &NSView, depth: usize, tag: &str) {
+        if depth > 6 {
+            return;
+        }
+        log::info!("[viewtree:{tag}] d{depth} {}", view_desc(view));
+        for sub in view.subviews().iter() {
+            dump_tree(&sub, depth + 1, tag);
+        }
+    }
+
+    /// One view, for the log: class, frame, whether it's hidden, and its top left in
+    /// its superview (which way down is depends on the superview being flipped).
+    fn view_desc(view: &NSView) -> String {
+        let class = view.class().name().to_string_lossy();
+        let f = view.frame();
+        let frame = frame_desc(f);
+        let hidden = view.isHidden();
+        // SAFETY: AppKit's own views, kept alive by the window for as long as this runs.
+        match unsafe { view.superview() } {
+            Some(sup) => {
+                let top = if sup.isFlipped() { f.origin.y } else { sup.frame().size.height - f.origin.y - f.size.height };
+                format!("{class} frame=({frame}) hidden={hidden} top-left-in-superview=(x={} y={top})", f.origin.x)
+            }
+            None => format!("{class} frame=({frame}) hidden={hidden} (no superview)"),
+        }
+    }
+
+    /// A frame as "x=… y=… w=… h=…".
+    fn frame_desc(f: NSRect) -> String {
+        format!("x={} y={} w={} h={}", f.origin.x, f.origin.y, f.size.width, f.size.height)
     }
 
     /// Change the window's style, the app's area kept the size it was: the strip coming
