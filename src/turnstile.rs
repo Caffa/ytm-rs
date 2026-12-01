@@ -101,10 +101,6 @@ fn run(profile_dir: PathBuf) -> anyhow::Result<String> {
         .with_visible(false)
         // Nothing here takes the keyboard: not the window, not the page in it.
         .with_focused(false)
-        // Borderless: a title bar would sit as an inactive grey band + hairline over the
-        // transparent challenge page, and no close button is needed anyway — the window
-        // closes itself when the token resolves or the run gives up.
-        .with_decorations(false)
         .build(&event_loop)?;
 
     // Centered on the screen it will live on: the first non-primary monitor when there
