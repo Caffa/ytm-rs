@@ -2,7 +2,7 @@
 title: ytm-rs
 one_liner: YouTube Music in a fast, native desktop app — built in Rust with egui and rodio, no Electron, ~130 MB while playing.
 status: active
-updated: 2026-11-30
+updated: 2026-12-01
 discord_channel: https://discord.com/channels/1486966847810043924/1575787700148113408
 ---
 
@@ -10,11 +10,19 @@ discord_channel: https://discord.com/channels/1486966847810043924/15757877001481
 
 - Fork of upstream grapedjuice/ytm-rs (origin https://github.com/Caffa/ytm-rs); both upstream PRs are merged — #441 stops the lyrics-verification window stealing keyboard focus on song change, #442 opens the challenge window centered on its screen. The maintainer kept this fork's centering/frame-delta math in the #442 merge but dropped the side-screen placement and YTM_HIDE_CHALLENGE, adding macOS points-based positioning and a Linux saturating_sub instead.
 - Upstream main has moved past the sync point (a69c30a → 36fce02, ~20 commits), none touching src/turnstile.rs — nothing new to port there; the merged PR branches are deleted on the fork, and personal/quiet-challenge is kept for history.
-- Installed app /Applications/ytm-rs.app runs the personal-only branch personal/side-screen (f5fd781 = 880a79f plus the title-bar fix — separator removed unconditionally and a mode-aware window backing: opaque dark in window modes, NSColor::clearColor in the mini-player pill so its transparency survives) — a fork of official 0.4.0, built with a portable.txt marker and an ad-hoc re-sign so settings live in /Applications/data, not ~/Library/Application Support. Still to verify live on the running build: the pill stays see-through and the main window's top row renders without the white flash.
-- To update the installed app later: rebase personal/side-screen onto upstream main and rebuild.
+- Installed app /Applications/ytm-rs.app runs personal/side-screen at HEAD 5424928 (SWAP-OK, running; portable data intact — portable.txt, settings in /Applications/data, ad-hoc re-sign). Personal layers on top of upstream main (a69c30a), for the eventual rebase: e8f7bfa side-screen challenge-window placement (the part upstream dropped from #442), 073b9a main-window title-bar separator removed, f5fd781 mode-aware window backing (opaque dark in window modes, NSColor::clearColor in the mini-player pill so its transparency survives); 880a79f borderless challenge window is reverted (5424928) and drops out of the rebase.
+- Runtime watch on the installed build: main-window grey line stays gone and the top row stays flash-free; the challenge window is Titled again (a small grey band shows when it pops on the side screen — accepted trade). To update later: rebase personal/side-screen onto upstream main and rebuild, keeping the layers above.
 - Research memos: `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-macos-grey-line-and-flicker-2026-11-30.md` (main-window grey line + white flicker), `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-turnstile-side-screen-extra-top-line.md` (extra top line diagnosis) and `/Users/caffae/Local-Projects-2026/Content/research/ytm-rs-focus-steal-on-song-change.md` (focus steal).
 
 ## Log
+
+### 2026-12-01 — Borderless challenge window reverted; installed build is the agreed setup
+
+Yesterday's "zoomed in" report was transient — a quit and restart cleared it, and nothing is stored (app.ron has zoom_factor 1.0). Pamela clarified her intent: the challenge window was never meant to be borderless, so 880a79f was reverted in 5424928 — she only wanted the main window's title-bar line gone, which stays (073b9a separator fix + f5fd781 pill-aware backing). The final agreed config on personal/side-screen (HEAD 5424928 = side-screen challenge window from e8f7bfa + the main-window line/flash fix, no borderless) was rebuilt, re-signed, and installed to /Applications/ytm-rs.app (SWAP-OK, running, portable data intact). Runtime watch: the grey line stays gone, the top row stays flash-free, and the challenge window is Titled again — a small grey band when it pops on the side screen is the accepted trade.
+
+Next: rebase personal/side-screen onto upstream main before the next rebuild; the layer list is in Where it stands.
+
+https://discord.com/channels/1486966847810043924/1575787700148113408
 
 ### 2026-11-30 — Main-window grey line and white flash fixed
 
