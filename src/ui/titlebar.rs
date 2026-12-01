@@ -869,12 +869,12 @@ mod mac {
             window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         }
         let Some(close) = window.standardWindowButton(NSWindowButton::CloseButton) else { return false };
-        // The buttons' bar and what holds it, moved as one: the buttons' highlight while
-        // the pointer is over them moves with them. Moving the buttons inside it left
-        // that where it was (winit#4466).
+        // The buttons' bar and what holds the bar. Neither moves: they stay at
+        // the window's top edge, where macOS laid them out, and the lights are
+        // looked up from the bar's own subtree (see `move_lights`).
         // SAFETY: AppKit's own views, kept alive by the window for as long as this runs.
-        let Some(holder) = (unsafe { close.superview() }).and_then(|bar| unsafe { bar.superview() }) else { return false };
-        let Some(frame_view) = (unsafe { holder.superview() }) else { return false };
+        let Some(bar) = (unsafe { close.superview() }) else { return false };
+        let Some(holder) = (unsafe { bar.superview() }) else { return false };
         // In the window's own coordinates: from its bottom left, up.
         let at = close.convertRect_toView(close.bounds(), None);
         let height = window.frame().size.height;
@@ -888,9 +888,9 @@ mod mac {
             }
             return false;
         }
-        let o = holder.frame().origin;
-        let dy = if frame_view.isFlipped() { down } else { -down };
-        holder.setFrameOrigin(NSPoint::new(o.x + dx, o.y + dy));
+        // Only the lights' widgets move, each within the bar; the strip itself
+        // stays at the top edge.
+        let lights_moved = move_lights(&holder, dx, down);
         // macOS 26 draws titlebar chrome over the full-size-content window too, and
         // composites its light backing beneath the GL surface when it lays the window out
         // again: the grey line at the top edge, and a white flash on the repaints that
@@ -912,7 +912,7 @@ mod mac {
             SYNC_DUMPS.store(n + 1, Ordering::Relaxed);
             view_tree_dump(&window, if n == 0 { "sync1" } else { "sync2" });
         }
-        true
+        lights_moved > 0
     }
 
     /// What the window's backing was last set to here. Never what winit put there when it
@@ -986,6 +986,47 @@ mod mac {
             hidden |= hide_separators(&sub, class, found);
         }
         hidden
+    }
+
+    /// Move the traffic lights themselves: the close, minimize and zoom widget
+    /// views, each by (`dx`, `down`) — `down` towards the window's bottom —
+    /// inside the bar that holds them. The bar and the container above it stay
+    /// at the window's top edge, where macOS laid them out: moving the whole
+    /// chrome put the strip inside the window, leaving the window's top edge
+    /// showing, and the strip's own top read as the bright hairline there
+    /// (#383). The widgets are matched by their exact classes — a match on
+    /// "ThemeWidget" alone would catch the hosted view inside each of them too
+    /// ("…ThemeWidgetView…"), which must not move with them. How many moved.
+    fn move_lights(holder: &NSView, dx: f64, down: f64) -> usize {
+        let names = ["_NSThemeCloseWidget", "_NSThemeWidget", "_NSThemeZoomWidget"];
+        let classes: Vec<&AnyClass> = names.iter().filter_map(|name| NSClassFromString(&NSString::from_str(name))).collect();
+        if classes.len() != names.len() {
+            log::warn!("title bar: {} of the traffic lights' {} classes found", classes.len(), names.len());
+        }
+        move_lights_below(holder, &classes, dx, down)
+    }
+
+    /// Move every traffic light at or below `view`, counting them.
+    fn move_lights_below(view: &NSView, classes: &[&AnyClass], dx: f64, down: f64) -> usize {
+        let mut moved = 0;
+        if classes.iter().any(|class| view.isKindOfClass(class)) {
+            // SAFETY: AppKit's own views, kept alive by the window for as long as this runs.
+            if let Some(bar) = unsafe { view.superview() } {
+                let f = view.frame();
+                // Down counts from the top, but the frame's y runs whichever
+                // way the bar's own coordinates do — the same conversion
+                // `view_desc` does for the log.
+                let h = bar.frame().size.height;
+                let top = if bar.isFlipped() { f.origin.y } else { h - f.origin.y - f.size.height } + down;
+                let y = if bar.isFlipped() { top } else { h - f.size.height - top };
+                view.setFrameOrigin(NSPoint::new(f.origin.x + dx, y));
+                moved = 1;
+            }
+        }
+        for sub in view.subviews().iter() {
+            moved += move_lights_below(&sub, classes, dx, down);
+        }
+        moved
     }
 
     // TEMPORARY DIAGNOSTIC (#383): the grey hairline at the top of the window on
