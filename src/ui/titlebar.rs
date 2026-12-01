@@ -806,13 +806,25 @@ mod mac {
     use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
     use objc2::MainThreadMarker;
+    use objc2::runtime::{AnyClass, NSObjectProtocol};
     use objc2_app_kit::{NSColor, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
-    use objc2_foundation::{NSPoint, NSString, NSUserDefaults};
+    use objc2_foundation::{NSClassFromString, NSPoint, NSString, NSUserDefaults};
 
     static VIEW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
     pub fn init(ns_view: *mut std::ffi::c_void) {
         VIEW.store(ns_view, Ordering::Relaxed);
+        // The window is up before any sync runs: hide its separator at once, so the
+        // first frame shows none (sync re-hides it when the chrome is laid out again).
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        // SAFETY: winit's view of the main window, alive as long as the app's loop that
+        // calls this, and used on the main thread.
+        let view = unsafe { &*(ns_view as *const NSView) };
+        if let Some(window) = view.window() {
+            hide_separator(&window);
+        }
     }
 
     /// Put the traffic lights' left edge at `left` and their middle `center_y` down from
@@ -866,6 +878,11 @@ mod mac {
         let dx = left - at.origin.x;
         let down = center_y - (height - (at.origin.y + at.size.height / 2.0));
         if dx.abs() < 0.5 && down.abs() < 0.5 {
+            if backed {
+                // A backing flip is the other tell of a relayout (see `set_backing`):
+                // the chrome may have been laid out afresh, the separator back in it.
+                hide_separator(&window);
+            }
             return false;
         }
         let o = holder.frame().origin;
@@ -874,10 +891,16 @@ mod mac {
         // macOS 26 draws titlebar chrome over the full-size-content window too, and
         // composites its light backing beneath the GL surface when it lays the window out
         // again: the grey line at the top edge, and a white flash on the repaints that
-        // move the lights (#383). No separator, and the backing is the mode's (see
+        // move the lights (#383). The separator *style* is ignored on macOS 26 — the
+        // chrome keeps the hairline under the leftover strip at the window's top
+        // whatever it's set to — so the separator view is hidden instead (see
+        // `hide_separator`). The chrome is laid out afresh at the points that move the
+        // lights and brings the view back, so it's hidden again here, and on a backing
+        // flip, the other tell of a relayout. The backing is the mode's (see
         // `set_backing`), so what the system composites in is never lighter than what's
         // already there.
         window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+        hide_separator(&window);
         true
     }
 
@@ -913,6 +936,36 @@ mod mac {
         };
         window.setBackgroundColor(Some(&color));
         true
+    }
+
+    /// Hide the title bar's separator view itself. macOS 26 ignores the separator
+    /// *style* (`setTitlebarSeparatorStyle`, see `sync`) on the full-size-content
+    /// window: its titlebar chrome keeps the bright hairline under the leftover strip
+    /// at the window's top. The hairline is a view of `NSTitlebarSeparatorView`, which
+    /// has no binding here (it's not in objc2-app-kit), so the views are matched by
+    /// class and hidden. AppKit lays the titlebar out afresh at the points that move
+    /// the lights and puts the view back, so this runs again at those points (see the
+    /// calls in `sync`). Whether anything was hidden.
+    fn hide_separator(window: &NSWindow) -> bool {
+        let Some(class) = NSClassFromString(&NSString::from_str("NSTitlebarSeparatorView")) else {
+            return false;
+        };
+        let Some(content) = window.contentView() else { return false };
+        // SAFETY: AppKit's own views, kept alive by the window for as long as this runs.
+        let Some(frame) = (unsafe { content.superview() }) else { return false };
+        hide_separators(&frame, class)
+    }
+
+    /// Hide every separator view at or below `view`. Whether anything was hidden.
+    fn hide_separators(view: &NSView, class: &AnyClass) -> bool {
+        let mut hidden = view.isKindOfClass(class);
+        if hidden {
+            view.setHidden(true);
+        }
+        for sub in view.subviews().iter() {
+            hidden |= hide_separators(&sub, class);
+        }
+        hidden
     }
 
     /// Change the window's style, the app's area kept the size it was: the strip coming
