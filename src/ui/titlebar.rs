@@ -417,39 +417,10 @@ pub fn sidebar_button_rect(ctx: &egui::Context, open_right: f32, back: Rect, col
     Rect::from_center_size(pos2(right - size / 2.0, y), egui::Vec2::splat(size))
 }
 
-/// EXPERIMENT 4: the widening gaps between the lights settle re-checks, and how long
-/// the loop keeps re-checking after the last move or layout change before it gives up:
-/// a steady periodic present cadence strobes on Tahoe (experiment 3 still degraded over
-/// minutes of idle), so once the lights stay put the app must go idle between real
-/// frames instead of ticking away.
-#[cfg(target_os = "macos")]
-const SETTLE_DELAYS: [f64; 7] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0];
-#[cfg(target_os = "macos")]
-const SETTLE_FORGET: f64 = 30.0;
-
 /// When the once-a-minute lights-move report last ran, in ms since the Unix epoch
 /// (0 = never): the outer `sync` logs `mac::take_moves()`'s count against it.
 #[cfg(target_os = "macos")]
 static LAST_REPORT: AtomicU64 = AtomicU64::new(0);
-
-/// EXPERIMENT 4: one step of the lights settle loop (`sync`): the window re-checks the
-/// lights at [`SETTLE_DELAYS`]' gaps, widening from 100 ms to 10 s, until
-/// [`SETTLE_FORGET`] passes since the last layout change (`changed`) or real move
-/// (`moved`) without another move — then it gives up (logging once), and only real
-/// frames look again until something reopens the window. Returns the window's end, the
-/// next gap's index, and whether the loop gave up.
-#[cfg(target_os = "macos")]
-fn settle_step(changed: bool, moved: bool, now: f64, until: f64, delay: usize, gave_up: bool) -> (f64, usize, bool) {
-    let (until, delay, gave_up) = if changed { (now + SETTLE_FORGET, 0, false) } else { (until, delay, gave_up) };
-    let (until, delay, gave_up) = if moved { (until.max(now + SETTLE_FORGET), 0, false) } else { (until, delay, gave_up) };
-    let gave_up = if !gave_up && now >= until {
-        log::info!("lights settle: no re-displacement after 30 s, stopping re-checks");
-        true
-    } else {
-        gave_up
-    };
-    (until, delay, gave_up)
-}
 
 /// Once a frame, before drawing: macOS keeps the traffic lights on the app's top row, and
 /// Windows forgets where the maximize button was until it's drawn again (not in the mini
@@ -459,9 +430,13 @@ fn settle_step(changed: bool, moved: bool, now: f64, until: f64, delay: usize, g
 ///
 /// macOS puts them back where its own title strip would have them when it lays the
 /// window out again (resized, full screen left, the frame back after the mini player),
-/// and that can come after the frame drawn for the change. So for a moment after one,
-/// it's looked at again, on re-checks that widen out (100 ms to 10 s) until they stay
-/// put — then the loop stops, and only real frames look again.
+/// and that can come after the frame drawn for the change. EXPERIMENT 5: the views macOS
+/// relayouts post frame-change notifications, so every displacement notifies this
+/// process and [`mac::lights_frame_changed`] corrects it inside the same layout pass,
+/// merged with macOS's own composite — experiment 4's widening re-checks were extra
+/// presents, and each correction landing as a present of its own is the strobe itself
+/// (#383). The frame path lays the lights out once, at the first [`mac::sync`], before
+/// any notification can have fired; after that the notifications own every correction.
 pub fn sync(ctx: &egui::Context, full: bool, pill: bool) {
     #[cfg(windows)]
     frame::snap_forget();
@@ -476,10 +451,11 @@ pub fn sync(ctx: &egui::Context, full: bool, pill: bool) {
     // early-returns as before.
     mac::layer_treatment(pill);
     #[cfg(target_os = "macos")]
-    // EXPERIMENT 4: how often the lights actually move, once a minute. If the count
-    // stays high while nothing is happening, macOS keeps re-displacing them by itself
-    // and the settle loop below only answers it; at zero with the flicker persisting,
-    // the loop isn't what sustains it.
+    // EXPERIMENT 4, kept: how often the lights actually move, once a minute — now
+    // counting the notification handler's corrections. If the count stays high while
+    // nothing is happening, macOS keeps re-displacing them by itself and the handler
+    // only answers it; at zero with the flicker persisting, the handler isn't what
+    // sustains it.
     {
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let last = LAST_REPORT.load(Ordering::Relaxed);
@@ -490,18 +466,12 @@ pub fn sync(ctx: &egui::Context, full: bool, pill: bool) {
         }
     }
     #[cfg(target_os = "macos")]
+    // EXPERIMENT 5: the notification handler replays this `full` in its `!full` gate,
+    // so it knows whether the lights are supposed to follow the top row at all.
+    mac::note_layout(full);
+    #[cfg(target_os = "macos")]
     if inset() {
-        let id = Id::unique("titlebar-sync");
-        let (now, state) = ctx.input(|i| (i.time, (i.viewport().inner_rect.map(|r| r.size()), i.viewport().fullscreen, i.focused)));
-        let (last, until, delay, gave_up) = ctx.data(|d| d.get_temp::<((Option<egui::Vec2>, Option<bool>, bool), f64, usize, bool)>(id)).map_or((None, 0.0, 0, false), |(l, u, d, g)| (Some(l), u, d, g));
-        let changed = last != Some(state);
-        let moved = mac::sync(full, pill, f64::from(HEIGHT) / 2.0, f64::from(LIGHTS_X));
-        let (until, delay, gave_up) = settle_step(changed, moved, now, until, delay, gave_up);
-        ctx.data_mut(|d| d.insert_temp(id, (state, until, (delay + 1).min(SETTLE_DELAYS.len() - 1), gave_up)));
-        if now < until && !gave_up {
-            // Capped at the window's end, so the give-up lands on time.
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(SETTLE_DELAYS[delay].min(until - now)));
-        }
+        mac::sync(full, pill, f64::from(HEIGHT) / 2.0, f64::from(LIGHTS_X));
     }
     let _ = (ctx, full, pill);
 }
@@ -978,11 +948,11 @@ mod mac {
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, Ordering};
 
     use objc2::rc::Retained;
-    use objc2::{MainThreadMarker, Message};
-    use objc2::runtime::{AnyClass, NSObjectProtocol};
-    use objc2_app_kit::{NSColor, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
+    use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly, Message};
+    use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol};
+    use objc2_app_kit::{NSColor, NSTitlebarSeparatorStyle, NSView, NSViewFrameDidChangeNotification, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
     use objc2_core_graphics::CGColor;
-    use objc2_foundation::{NSClassFromString, NSPoint, NSProcessInfo, NSString, NSUserDefaults};
+    use objc2_foundation::{NSClassFromString, NSNotification, NSNotificationCenter, NSPoint, NSProcessInfo, NSString, NSUserDefaults};
     use objc2_quartz_core::{CAMetalLayer, CATransaction};
 
     static VIEW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -1099,6 +1069,31 @@ mod mac {
             // hidden: only it, not the container — that holds the re-parented lights.
             if let Some(class) = NSClassFromString(&NSString::from_str("NSTitlebarSeparatorView")) {
                 hide_separator(&frame_view, class);
+            }
+            // EXPERIMENT 5: watch everything macOS relayouts — the container chain and the
+            // three widget views — so every displacement the system makes notifies this
+            // process and the correction rides the same layout pass
+            // ([`lights_frame_changed`]). Registered once per window lifetime.
+            {
+                // Kept outside `watch`: the borrowed list must not outlive these.
+                let mut extra = Vec::new();
+                for kind in [NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+                    if let Some(button) = window.standardWindowButton(kind) {
+                        extra.push(button);
+                    }
+                }
+                let mut watch: Vec<&NSView> = vec![&frame_view, &holder, &bar, &close];
+                for button in &extra {
+                    watch.push(button);
+                }
+                watch_lights(&watch);
+            }
+            // EXPERIMENT 5: the first sync laid the lights out (below); every correction
+            // after it belongs to the notification handler, landing inside macOS's own
+            // layout transaction instead of as an egui present of its own — one visible
+            // strobe per move is exactly what this experiment removes (#383).
+            if SYNCED.swap(true, Ordering::Relaxed) {
+                return backed;
             }
             // In the window's own coordinates: from its bottom left, up.
             let at = close.convertRect_toView(close.bounds(), None);
@@ -1252,6 +1247,168 @@ mod mac {
     /// outer `sync`'s once-a-minute log).
     pub fn take_moves() -> u64 {
         MOVES.swap(0, Ordering::Relaxed)
+    }
+
+    /// EXPERIMENT 5: whether the lights are watched for frame changes yet (once per
+    /// window lifetime — the app's one window lives as long as the process, and
+    /// re-registering would double-handle every notification).
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+
+    /// EXPERIMENT 5: whether the frame-change handler is already inside itself. Our own
+    /// `move_lights` posts the very notification being handled; without this, a move
+    /// could relayout, notify, and move again (move → layout → notification → move…).
+    static HANDLER_IN: AtomicBool = AtomicBool::new(false);
+
+    /// EXPERIMENT 5: the `full` the outer [`super::sync`] last saw, the handler's
+    /// replay of the `!full` gate — the lights follow the full layout's top row only.
+    static FULL: AtomicBool = AtomicBool::new(false);
+
+    /// EXPERIMENT 5: whether the one-time frame-path lights sync has run (the outer
+    /// [`super::sync`]'s first [`sync`]), so the window lays out correctly before any
+    /// notification can have fired; after it, notifications own every correction.
+    static SYNCED: AtomicBool = AtomicBool::new(false);
+
+    /// EXPERIMENT 5: the outer [`super::sync`] reports the layout each frame, before
+    /// [`sync`] runs, so the handler's gate is current however the window is laid out
+    /// (mini player, full screen, `YTM_NATIVE_TITLEBAR=1`).
+    pub fn note_layout(full: bool) {
+        FULL.store(full, Ordering::Relaxed);
+    }
+
+    /// The notification handler's re-entrancy guard: whether the caller is the one that
+    /// got in. A call arriving while the handler is already inside itself is dropped
+    /// ([`guard_exit`] then reopens the door for the next notification). `SeqCst` so
+    /// the swap's fence is the strongest statement of "only one of us" — the guard runs
+    /// a few times a second at most, so its cost is nothing.
+    pub(super) fn guard_enter(guard: &AtomicBool) -> bool {
+        !guard.swap(true, Ordering::SeqCst)
+    }
+
+    /// Leave the re-entrancy guard (see [`guard_enter`]).
+    pub(super) fn guard_exit(guard: &AtomicBool) {
+        guard.store(false, Ordering::SeqCst);
+    }
+
+    /// EXPERIMENT 5: the `NSViewFrameDidChangeNotification` handler — the event-driven
+    /// lights sync. AppKit delivers it synchronously on the main thread, inside the very
+    /// layout pass that displaced the lights, so the correction below lands in the same
+    /// Core Animation transaction as macOS's own titlebar redraw: no egui frame is
+    /// woken, no present is scheduled (each correction landing as a present of its own
+    /// was one visible white strobe, and polling of any cadence can't hide it — #383).
+    /// If it proves unstable at runtime, the fallback is deferring to a single one-shot
+    /// egui wakeup per event instead of moving here.
+    fn lights_frame_changed() {
+        if guard_enter(&HANDLER_IN) {
+            if FULL.load(Ordering::Relaxed) {
+                without_actions(correct_lights);
+            }
+            guard_exit(&HANDLER_IN);
+        }
+    }
+
+    define_class!(
+        /// EXPERIMENT 5: the frame-change observer. AppKit's title bar views aren't
+        /// ours to subclass, so a bare observer object receives their notifications
+        /// (`addObserver:selector:name:object:` per watched view).
+        ///
+        /// SAFETY: NSObject has no subclassing requirements; the observer holds no
+        /// ivars and does not implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        struct LightsObserver;
+
+        impl LightsObserver {
+            /// The selector winit's own frame-change handling registers for
+            /// (vendored `view.rs`): the notification's object is the view whose
+            /// frame changed. This body is the method's real implementation —
+            /// the runtime calls it on every notification.
+            #[unsafe(method(frameDidChange:))]
+            fn frame_did_change(&self, _notification: &NSNotification) {
+                lights_frame_changed();
+            }
+        }
+
+        unsafe impl NSObjectProtocol for LightsObserver {}
+    );
+
+    impl LightsObserver {
+        /// A fresh observer; no ivars, so `NSObject`'s plain `init` makes one.
+        /// A plain send is right: `LightsObserver` doesn't override `init`, so the
+        /// message finds `NSObject`'s own.
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            unsafe { msg_send![Self::alloc(mtm), init] }
+        }
+    }
+
+    /// EXPERIMENT 5: make the views macOS lays the title bar out with post
+    /// frame-change notifications and observe them — the container chain
+    /// (relayouts resize it) and the three widget views (whose frames are what
+    /// macOS itself moves when it re-displaces the lights, the exact event this
+    /// answers, whatever the cause: resize, focus, the mini player giving the
+    /// frame back). Registered once per window lifetime; the observer is
+    /// deliberately leaked — the notification center does not retain it, and the
+    /// watched views live with the window for the process's lifetime.
+    fn watch_lights(views: &[&NSView]) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        if WATCHING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for view in views {
+            view.setPostsFrameChangedNotifications(true);
+        }
+        let observer = LightsObserver::new(mtm);
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: AppKit's own notification center, called on the main thread; the
+        // observer is a valid object kept alive for the process's lifetime (leaked
+        // below, since the center doesn't retain observers), `frameDidChange:` is
+        // declared on it above, and the views are AppKit's own, alive with the window.
+        unsafe {
+            for &view in views {
+                center.addObserver_selector_name_object(
+                    &observer,
+                    sel!(frameDidChange:),
+                    Some(NSViewFrameDidChangeNotification),
+                    Some(view),
+                );
+            }
+        }
+        std::mem::forget(observer);
+    }
+
+    /// EXPERIMENT 5: read the lights' displacement and, if they sit anywhere but
+    /// where the full layout's top row wants them, move them — the notification
+    /// handler's whole correction, the frame path's tail reduced to its one-time
+    /// sync ([`sync`]). Backing, masks and separator flags stay the frame path's
+    /// (they were never the strobe). Only Tahoe (macOS 26+): the strobe this fixes
+    /// is its composite-between-paints behaviour, and older systems keep their
+    /// one-time frame-path layout alone. Whether they moved.
+    fn correct_lights() -> bool {
+        if macos_major() < 26 {
+            return false;
+        }
+        let Some(window) = main_window() else { return false };
+        let mask = window.styleMask();
+        // The same gates the frame path applies: the lights follow a titled,
+        // non-full-screen window's top row, and only the full layout's.
+        if !mask.contains(NSWindowStyleMask::Titled) || mask.contains(NSWindowStyleMask::FullScreen) {
+            return false;
+        }
+        if !FULL.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some(close) = window.standardWindowButton(NSWindowButton::CloseButton) else { return false };
+        let Some(bar) = (unsafe { close.superview() }) else { return false };
+        let Some(holder) = (unsafe { bar.superview() }) else { return false };
+        // In the window's own coordinates: from its bottom left, up. The same spot
+        // the frame path targets (`sync`'s one-time tail).
+        let at = close.convertRect_toView(close.bounds(), None);
+        let height = window.frame().size.height;
+        let dx = f64::from(super::LIGHTS_X) - at.origin.x;
+        let down = f64::from(super::HEIGHT) / 2.0 - (height - (at.origin.y + at.size.height / 2.0));
+        if dx.abs() < 0.5 && down.abs() < 0.5 {
+            return false;
+        }
+        move_lights(&holder, dx, down)
     }
 
     /// Move the traffic lights themselves: the close, minimize and zoom widget views,
@@ -1939,35 +2096,26 @@ mod tap_tests {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-mod settle_tests {
-    use super::{SETTLE_DELAYS, SETTLE_FORGET, settle_step};
+mod handler_guard_tests {
+    use super::mac::{guard_enter, guard_exit};
+    use std::sync::atomic::AtomicBool;
 
-    /// EXPERIMENT 4's loop: the re-checks widen 100 ms out to 10 s, the last one capped
-    /// at the window's end so the give-up lands 30 s after the last change, it logs once
-    /// and stays given up, and a real move reopens the window at the first gap.
+    /// EXPERIMENT 5: the notification handler must drop a call that arrives while it is
+    /// already inside itself — `move_lights`' own `setFrameOrigin` posts the very
+    /// notification being handled — and must let the next notification in once it has
+    /// left.
     #[test]
-    fn rechecks_widen_then_stop_and_a_move_rewinds_them() {
-        // A layout change opens the window 30 s out, first re-check 100 ms away.
-        let (mut until, mut delay, mut gave_up) = settle_step(true, false, 10.0, 0.0, 0, false);
-        assert_eq!((until, delay, gave_up), (40.0, 0, false));
-        // Idle re-checks: each frame schedules at its gap and widens it, until the
-        // window closes and the loop gives up exactly at its end.
-        let mut now = 10.0;
-        let mut gaps = Vec::new();
-        while !gave_up {
-            gaps.push(SETTLE_DELAYS[delay]);
-            now += SETTLE_DELAYS[delay].min(until - now);
-            (until, delay, gave_up) = settle_step(false, false, now, until, delay, gave_up);
-            delay = (delay + 1).min(SETTLE_DELAYS.len() - 1);
-        }
-        assert_eq!(&gaps[..6], &[0.1, 0.2, 0.5, 1.0, 2.0, 5.0]);
-        assert!(gaps[6..].iter().all(|g| *g <= 10.0));
-        assert!((now - (10.0 + SETTLE_FORGET)).abs() < 1e-9, "gave up at {now}, want {}", 10.0 + SETTLE_FORGET);
-        // Given up stays given up: settled frames don't re-log or reschedule.
-        let (_, _, still) = settle_step(false, false, now, until, delay, gave_up);
-        assert!(still);
-        // A real move reopens the window and rewinds to the first gap.
-        let (until, delay, gave_up) = settle_step(false, true, now, until, delay, gave_up);
-        assert_eq!((until, delay, gave_up), (now + SETTLE_FORGET, 0, false));
+    fn guard_blocks_reentry_then_reopens() {
+        let guard = AtomicBool::new(false);
+        // The first entry (the real notification) wins.
+        assert!(guard_enter(&guard));
+        // A nested notification (our own move relayouting) is dropped while inside.
+        assert!(!guard_enter(&guard));
+        // Leaving reopens the door for the next event.
+        guard_exit(&guard);
+        assert!(guard_enter(&guard));
+        // Leaving twice stays harmless (no door to close twice, no panic).
+        guard_exit(&guard);
+        guard_exit(&guard);
     }
 }
