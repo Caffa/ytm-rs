@@ -417,8 +417,9 @@ pub fn sidebar_button_rect(ctx: &egui::Context, open_right: f32, back: Rect, col
 
 /// Once a frame, before drawing: macOS keeps the traffic lights on the app's top row, and
 /// Windows forgets where the maximize button was until it's drawn again (not in the mini
-/// player or full screen). `full` means the full window layout is showing. `pill`: the
-/// mini player is the see-through pill, whose window's backing has to be the clear one.
+/// player or full screen). `full` means the full window layout is showing — the lights
+/// follow it only there. `pill`: the mini player is the see-through pill, whose window's
+/// backing has to be the clear one; the backing is kept at it in every layout.
 ///
 /// macOS puts them back where its own title strip would have them when it lays the
 /// window out again (resized, full screen left, the frame back after the mini player),
@@ -433,7 +434,7 @@ pub fn sync(ctx: &egui::Context, full: bool, pill: bool) {
         let (now, state) = ctx.input(|i| (i.time, (i.viewport().inner_rect.map(|r| r.size()), i.viewport().fullscreen, i.focused)));
         let (last, until) = ctx.data(|d| d.get_temp::<((Option<egui::Vec2>, Option<bool>, bool), f64)>(id)).map_or((None, 0.0), |(l, u)| (Some(l), u));
         let until = if last != Some(state) { now + 1.0 } else { until };
-        let moved = full && mac::sync(pill, f64::from(HEIGHT) / 2.0, f64::from(LIGHTS_X));
+        let moved = mac::sync(full, pill, f64::from(HEIGHT) / 2.0, f64::from(LIGHTS_X));
         let until = if moved { until.max(now + 0.5) } else { until };
         ctx.data_mut(|d| d.insert_temp(id, (state, until)));
         if now < until {
@@ -959,15 +960,21 @@ mod mac {
         }
     }
 
-    /// Put the traffic lights' left edge at `left` and their middle `center_y` down from
-    /// the window's top. `pill`: the mini player is the see-through pill, whose window's
-    /// backing has to be the clear one (see `set_backing`). Whether anything had to change.
-    pub fn sync(pill: bool, center_y: f64, left: f64) -> bool {
+    /// Keep the window backing at `pill`'s (see `set_backing`) whatever the layout, and,
+    /// when `full`, put the traffic lights' left edge at `left` and their middle
+    /// `center_y` down from the window's top. Whether anything had to change.
+    pub fn sync(full: bool, pill: bool, center_y: f64, left: f64) -> bool {
         let Some(window) = main_window() else { return false };
         let backed = set_backing(&window, pill);
         let mask = window.styleMask();
         // Borderless is the compact pill; full screen has macOS's own top, sliding down.
         if !mask.contains(NSWindowStyleMask::Titled) || mask.contains(NSWindowStyleMask::FullScreen) {
+            return backed;
+        }
+        // The lights follow the full layout's top row only: moving them for the mini
+        // player's strip displaced the whole chrome into the window (#578). The backing
+        // above is the pill's already.
+        if !full {
             return backed;
         }
         if !mask.contains(NSWindowStyleMask::FullSizeContentView) {
@@ -984,7 +991,9 @@ mod mac {
         // move the lights (#383). No separator, and the backing is the mode's (see
         // `set_backing`), so what the system composites in is never lighter than what's
         // already there.
-        window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+        if window.titlebarSeparatorStyle() != NSTitlebarSeparatorStyle::None {
+            window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+        }
         let Some(close) = window.standardWindowButton(NSWindowButton::CloseButton) else { return backed };
         // The lights' widget, the buttons' bar, what holds the bar, and what holds that.
         // SAFETY: AppKit's own views, kept alive by the window for as long as this runs.
@@ -993,7 +1002,9 @@ mod mac {
         let Some(frame_view) = (unsafe { holder.superview() }) else { return backed };
         // Tahoe draws the separator even asked not to (see above), so the view itself is
         // hidden: only it, not the container — that holds the re-parented lights.
-        hide_separator(&frame_view);
+        if let Some(class) = NSClassFromString(&NSString::from_str("NSTitlebarSeparatorView")) {
+            hide_separator(&frame_view, class);
+        }
         // In the window's own coordinates: from its bottom left, up.
         let at = close.convertRect_toView(close.bounds(), None);
         let height = window.frame().size.height;
@@ -1117,14 +1128,13 @@ mod mac {
 
     /// The strip's separator view at or below `view`, hidden because macOS 26 draws the
     /// line even with the style set to none (`sync`).
-    fn hide_separator(view: &NSView) {
-        let Some(class) = NSClassFromString(&NSString::from_str("NSTitlebarSeparatorView")) else { return };
+    fn hide_separator(view: &NSView, class: &AnyClass) {
         if view.isKindOfClass(class) {
             view.setHidden(true);
             return;
         }
         for sub in view.subviews().iter() {
-            hide_separator(&sub);
+            hide_separator(&sub, class);
         }
     }
 
