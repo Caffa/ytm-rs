@@ -913,10 +913,10 @@ pub use mac::set_mini;
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 
     use objc2::rc::Retained;
-    use objc2::{ClassType, MainThreadMarker, Message};
+    use objc2::{MainThreadMarker, Message};
     use objc2::runtime::{AnyClass, NSObjectProtocol};
     use objc2_app_kit::{NSColor, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
     use objc2_core_graphics::CGColor;
@@ -1131,6 +1131,12 @@ mod mac {
     /// The drawing layer's opaque backing, the app's rgb(12, 12, 12).
     const DARK: u8 = 3;
 
+    /// EXPERIMENT 2: whether the layer's `presentsWithTransaction` was already set.
+    /// ebiten#3478: on macOS 26 Tahoe, toggling it drops the layer's content and shows
+    /// the window background — so it goes on once, at the first touch of wgpu's
+    /// CAMetalLayer, and is never flipped afterwards.
+    static PRESENTS_WITH_TRANSACTION: AtomicBool = AtomicBool::new(false);
+
     /// Give the view wgpu draws through (`VIEW`, whose layer wgpu made its
     /// CAMetalLayer) a backing colour of its own: whatever macOS composites while it
     /// relayouts the window — before the next frame presents (#383) — is then the
@@ -1148,8 +1154,18 @@ mod mac {
         }
         let Some(view) = main_view() else { return false };
         // wgpu's surface makes the view's layer once, a CAMetalLayer; the glow
-        // renderer's view has none, and there is nothing to back.
-        let Some(layer) = view.layer().filter(|layer| layer.isKindOfClass(CAMetalLayer::class())) else { return false };
+        // renderer's view has none, and there is nothing to back. `downcast_ref`
+        // checks the class like `isKindOfClass` did, and hands the typed layer.
+        let Some(layer) = view.layer() else { return false };
+        let Some(layer) = layer.downcast_ref::<CAMetalLayer>() else { return false };
+        // EXPERIMENT 2 (presents-with-transaction A/B): present inside AppKit's
+        // transaction commit instead of on the layer's own clock (egui#8043 /
+        // ebiten#3478). One-time: the swap's previous value gates it, so this only
+        // sends the property on the very first touch of the layer and no later sync
+        // ever touches it again.
+        if !PRESENTS_WITH_TRANSACTION.swap(true, Ordering::Relaxed) {
+            layer.setPresentsWithTransaction(true);
+        }
         LAYER_BACKING.store(want, Ordering::Relaxed);
         let color = (!pill).then(|| CGColor::new_generic_rgb(12.0 / 255.0, 12.0 / 255.0, 12.0 / 255.0, 1.0));
         layer.setBackgroundColor(color.as_deref());
