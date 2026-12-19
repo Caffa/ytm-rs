@@ -916,10 +916,12 @@ mod mac {
     use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
     use objc2::rc::Retained;
-    use objc2::{MainThreadMarker, Message};
+    use objc2::{ClassType, MainThreadMarker, Message};
     use objc2::runtime::{AnyClass, NSObjectProtocol};
     use objc2_app_kit::{NSColor, NSTitlebarSeparatorStyle, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
+    use objc2_core_graphics::CGColor;
     use objc2_foundation::{NSClassFromString, NSPoint, NSProcessInfo, NSString, NSUserDefaults};
+    use objc2_quartz_core::{CAMetalLayer, CATransaction};
 
     static VIEW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
     static WARN_ONCE: std::sync::Once = std::sync::Once::new();
@@ -937,6 +939,31 @@ mod mac {
         // calls this, and used on the main thread.
         let view = unsafe { &*(ptr as *const NSView) };
         view.window()
+    }
+
+    /// The main window's view itself, the one wgpu draws through: see [`main_window`]
+    /// for the SAFETY details.
+    fn main_view() -> Option<&'static NSView> {
+        let ptr = VIEW.load(Ordering::Relaxed);
+        if ptr.is_null() || MainThreadMarker::new().is_none() {
+            return None;
+        }
+        // SAFETY: winit's view of the main window, alive as long as the app's loop that
+        // calls this, and used on the main thread.
+        Some(unsafe { &*(ptr as *const NSView) })
+    }
+
+    /// Run `body` with Core Animation's implicit actions off, and commit. The title
+    /// bar's changes (`setFrameOrigin`, `setHidden`, the window's backing) then apply
+    /// at once in a single composite, instead of in animations whose intermediate
+    /// frames Tahoe can sample while it relayouts the window — read as a white flash
+    /// on the repaints that move the lights (#383).
+    fn without_actions<R>(body: impl FnOnce() -> R) -> R {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        let out = body();
+        CATransaction::commit();
+        out
     }
 
     /// Keep AppKit's rounded frame while the mini player fills the title bar.
@@ -965,90 +992,101 @@ mod mac {
     /// `center_y` down from the window's top. Whether anything had to change.
     pub fn sync(full: bool, pill: bool, center_y: f64, left: f64) -> bool {
         let Some(window) = main_window() else { return false };
-        let backed = set_backing(&window, pill);
-        let mask = window.styleMask();
-        // Borderless is the compact pill; full screen has macOS's own top, sliding down.
-        if !mask.contains(NSWindowStyleMask::Titled) || mask.contains(NSWindowStyleMask::FullScreen) {
-            return backed;
-        }
-        // The lights follow the full layout's top row only: moving them for the mini
-        // player's strip displaced the whole chrome into the window (#578). The backing
-        // above is the pill's already.
-        if !full {
-            return backed;
-        }
-        if !mask.contains(NSWindowStyleMask::FullSizeContentView) {
-            // Restoring decorations after the compact pill resets the style mask.
-            set_mask(&window, mask | NSWindowStyleMask::FullSizeContentView);
-        }
-        if !window.titlebarAppearsTransparent() {
-            window.setTitlebarAppearsTransparent(true);
-            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-        }
-        // macOS 26 draws titlebar chrome over the full-size-content window too, and
-        // composites its light backing beneath the GL surface when it lays the window out
-        // again: the grey line at the top edge, and a white flash on the repaints that
-        // move the lights (#383). No separator, and the backing is the mode's (see
-        // `set_backing`), so what the system composites in is never lighter than what's
-        // already there.
-        if window.titlebarSeparatorStyle() != NSTitlebarSeparatorStyle::None {
-            window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
-        }
-        let Some(close) = window.standardWindowButton(NSWindowButton::CloseButton) else { return backed };
-        // The lights' widget, the buttons' bar, what holds the bar, and what holds that.
-        // SAFETY: AppKit's own views, kept alive by the window for as long as this runs.
-        let Some(bar) = (unsafe { close.superview() }) else { return backed };
-        let Some(holder) = (unsafe { bar.superview() }) else { return backed };
-        let Some(frame_view) = (unsafe { holder.superview() }) else { return backed };
-        // Tahoe draws the separator even asked not to (see above), so the view itself is
-        // hidden: only it, not the container — that holds the re-parented lights.
-        if let Some(class) = NSClassFromString(&NSString::from_str("NSTitlebarSeparatorView")) {
-            hide_separator(&frame_view, class);
-        }
-        // In the window's own coordinates: from its bottom left, up.
-        let at = close.convertRect_toView(close.bounds(), None);
-        let height = window.frame().size.height;
-        let dx = left - at.origin.x;
-        let down = center_y - (height - (at.origin.y + at.size.height / 2.0));
-        if dx.abs() < 0.5 && down.abs() < 0.5 {
-            return backed;
-        }
-        if macos_major() >= 26 {
-            // Tahoe's lights are SwiftUI-hosted views that draw their own highlight, so
-            // each widget moves on its own, within the bar (see `move_lights`): what the
-            // older move displaced here was the whole chrome, the strip included, which
-            // ended up inside the window — the window's top edge showing above it as a
-            // dark gap, and the strip's own top edge reading as the bright hairline
-            // through the app's top row (#383).
-            return move_lights(&holder, dx, down);
-        }
-        // Older macOS keeps the buttons in their bar. The container holding the bar stays
-        // pinned to the window's top edge and is made as tall as the lights need to sit at
-        // `center_y`, and the buttons move within it. Moving the container down into the
-        // window instead showed its top edge as a bright hairline with a gap above it
-        // (#655, the same as #383 on Tahoe). Where the pointer highlights the buttons may
-        // still follow their default spot (winit#4466).
-        let mut buttons = vec![close.clone()];
-        buttons.extend([NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].into_iter().filter_map(|b| window.standardWindowButton(b)));
-        let flipped = frame_view.isFlipped();
-        let bar_height = (center_y * 2.0).max(close.frame().size.height);
-        let mut rect = holder.frame();
-        rect.size.height = bar_height;
-        rect.origin.y = if flipped { 0.0 } else { height - bar_height };
-        holder.setFrame(rect);
-        let mut inner = bar.frame();
-        inner.origin.y = 0.0;
-        inner.size.height = bar_height;
-        bar.setFrame(inner);
-        for button in &buttons {
-            let f = button.frame();
-            // Down counts from the top; the frame's y runs whichever way the bar's own
-            // coordinates do.
-            let top = center_y - f.size.height / 2.0;
-            let y = if bar.isFlipped() { top } else { bar_height - f.size.height - top };
-            button.setFrameOrigin(NSPoint::new(f.origin.x + dx, y));
-        }
-        true
+        // One composite: everything below moves views or flips AppKit flags, and with
+        // the implicit Core Animation actions off (`without_actions`) none of it
+        // animates, so the composites Tahoe takes while it relayouts the window never
+        // show a half-applied title bar — the white flash on the repaints that move
+        // the lights (#383).
+        without_actions(|| {
+            let mut backed = set_backing(&window, pill);
+            // The drawing layer's backing follows the mode's as well, so whatever
+            // macOS samples between the relayout and the next painted frame is the
+            // app's colour, never white (#383).
+            backed |= set_layer_backing(pill);
+            let mask = window.styleMask();
+            // Borderless is the compact pill; full screen has macOS's own top, sliding down.
+            if !mask.contains(NSWindowStyleMask::Titled) || mask.contains(NSWindowStyleMask::FullScreen) {
+                return backed;
+            }
+            // The lights follow the full layout's top row only: moving them for the mini
+            // player's strip displaced the whole chrome into the window (#578). The backing
+            // above is the pill's already.
+            if !full {
+                return backed;
+            }
+            if !mask.contains(NSWindowStyleMask::FullSizeContentView) {
+                // Restoring decorations after the compact pill resets the style mask.
+                set_mask(&window, mask | NSWindowStyleMask::FullSizeContentView);
+            }
+            if !window.titlebarAppearsTransparent() {
+                window.setTitlebarAppearsTransparent(true);
+                window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+            }
+            // macOS 26 draws titlebar chrome over the full-size-content window too, and
+            // composites its light backing beneath the GL surface when it lays the window out
+            // again: the grey line at the top edge, and a white flash on the repaints that
+            // move the lights (#383). No separator, and the backing is the mode's (see
+            // `set_backing`), so what the system composites in is never lighter than what's
+            // already there.
+            if window.titlebarSeparatorStyle() != NSTitlebarSeparatorStyle::None {
+                window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+            }
+            let Some(close) = window.standardWindowButton(NSWindowButton::CloseButton) else { return backed };
+            // The lights' widget, the buttons' bar, what holds the bar, and what holds that.
+            // SAFETY: AppKit's own views, kept alive by the window for as long as this runs.
+            let Some(bar) = (unsafe { close.superview() }) else { return backed };
+            let Some(holder) = (unsafe { bar.superview() }) else { return backed };
+            let Some(frame_view) = (unsafe { holder.superview() }) else { return backed };
+            // Tahoe draws the separator even asked not to (see above), so the view itself is
+            // hidden: only it, not the container — that holds the re-parented lights.
+            if let Some(class) = NSClassFromString(&NSString::from_str("NSTitlebarSeparatorView")) {
+                hide_separator(&frame_view, class);
+            }
+            // In the window's own coordinates: from its bottom left, up.
+            let at = close.convertRect_toView(close.bounds(), None);
+            let height = window.frame().size.height;
+            let dx = left - at.origin.x;
+            let down = center_y - (height - (at.origin.y + at.size.height / 2.0));
+            if dx.abs() < 0.5 && down.abs() < 0.5 {
+                return backed;
+            }
+            if macos_major() >= 26 {
+                // Tahoe's lights are SwiftUI-hosted views that draw their own highlight, so
+                // each widget moves on its own, within the bar (see `move_lights`): what the
+                // older move displaced here was the whole chrome, the strip included, which
+                // ended up inside the window — the window's top edge showing above it as a
+                // dark gap, and the strip's own top edge reading as the bright hairline
+                // through the app's top row (#383).
+                return move_lights(&holder, dx, down);
+            }
+            // Older macOS keeps the buttons in their bar. The container holding the bar stays
+            // pinned to the window's top edge and is made as tall as the lights need to sit at
+            // `center_y`, and the buttons move within it. Moving the container down into the
+            // window instead showed its top edge as a bright hairline with a gap above it
+            // (#655, the same as #383 on Tahoe). Where the pointer highlights the buttons may
+            // still follow their default spot (winit#4466).
+            let mut buttons = vec![close.clone()];
+            buttons.extend([NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].into_iter().filter_map(|b| window.standardWindowButton(b)));
+            let flipped = frame_view.isFlipped();
+            let bar_height = (center_y * 2.0).max(close.frame().size.height);
+            let mut rect = holder.frame();
+            rect.size.height = bar_height;
+            rect.origin.y = if flipped { 0.0 } else { height - bar_height };
+            holder.setFrame(rect);
+            let mut inner = bar.frame();
+            inner.origin.y = 0.0;
+            inner.size.height = bar_height;
+            bar.setFrame(inner);
+            for button in &buttons {
+                let f = button.frame();
+                // Down counts from the top; the frame's y runs whichever way the bar's own
+                // coordinates do.
+                let top = center_y - f.size.height / 2.0;
+                let y = if bar.isFlipped() { top } else { bar_height - f.size.height - top };
+                button.setFrameOrigin(NSPoint::new(f.origin.x + dx, y));
+            }
+            true
+        })
     }
 
     /// What the window's backing was last set to here. Never what winit put there when it
@@ -1082,6 +1120,39 @@ mod mac {
             NSColor::colorWithSRGBRed_green_blue_alpha(12.0 / 255.0, 12.0 / 255.0, 12.0 / 255.0, 1.0)
         };
         window.setBackgroundColor(Some(&color));
+        true
+    }
+
+    /// What the drawing layer's backing was last set to here. Kept unset until the
+    /// change can be applied: the layer is the renderer surface's, made once the
+    /// surface is, so the first syncs may find nothing to set.
+    static LAYER_BACKING: AtomicU8 = AtomicU8::new(NOT_SET);
+
+    /// The drawing layer's opaque backing, the app's rgb(12, 12, 12).
+    const DARK: u8 = 3;
+
+    /// Give the view wgpu draws through (`VIEW`, whose layer wgpu made its
+    /// CAMetalLayer) a backing colour of its own: whatever macOS composites while it
+    /// relayouts the window — before the next frame presents (#383) — is then the
+    /// opaque rgb(12, 12, 12) of `App::clear_color`, never white. Only macOS 26
+    /// composites between paints; elsewhere the layer's background stays as the
+    /// renderer made it. The pill's window is see-through, so there the layer goes
+    /// back to clear, like `set_backing`. Whether the layer had to change.
+    fn set_layer_backing(pill: bool) -> bool {
+        if macos_major() < 26 {
+            return false;
+        }
+        let want = if pill { CLEAR } else { DARK };
+        if LAYER_BACKING.load(Ordering::Relaxed) == want {
+            return false;
+        }
+        let Some(view) = main_view() else { return false };
+        // wgpu's surface makes the view's layer once, a CAMetalLayer; the glow
+        // renderer's view has none, and there is nothing to back.
+        let Some(layer) = view.layer().filter(|layer| layer.isKindOfClass(CAMetalLayer::class())) else { return false };
+        LAYER_BACKING.store(want, Ordering::Relaxed);
+        let color = (!pill).then(|| CGColor::new_generic_rgb(12.0 / 255.0, 12.0 / 255.0, 12.0 / 255.0, 1.0));
+        layer.setBackgroundColor(color.as_deref());
         true
     }
 
