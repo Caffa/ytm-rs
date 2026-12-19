@@ -2493,7 +2493,9 @@ impl eframe::App for App {
         let covered = !self.fullscreen && np >= 1.0;
         titlebar::set_fullscreen(&ctx, self.fullscreen);
         titlebar::set_classic(&ctx, self.classic_titlebar);
-        titlebar::sync(&ctx, layout == mini::Layout::Full);
+        // The pill decides the window backing: it's the same test the renderer's clear
+        // colour (App::clear_color) uses, so the two can't disagree.
+        titlebar::sync(&ctx, layout == mini::Layout::Full, self.mini.pill_showing());
         dev::dev_memory(&ctx, now);
         dev::dev_probe(&ctx);
         if layout == mini::Layout::Mini && mini::video_active() {
