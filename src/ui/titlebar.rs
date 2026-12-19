@@ -11,6 +11,8 @@
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, ResizeDirection, Sense, Stroke, Ui, ViewportCommand, pos2, vec2};
 
 use crate::theme;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The top of the window, the search box's row included: its middle is the line the
 /// search box and the logo share.
@@ -415,6 +417,40 @@ pub fn sidebar_button_rect(ctx: &egui::Context, open_right: f32, back: Rect, col
     Rect::from_center_size(pos2(right - size / 2.0, y), egui::Vec2::splat(size))
 }
 
+/// EXPERIMENT 4: the widening gaps between the lights settle re-checks, and how long
+/// the loop keeps re-checking after the last move or layout change before it gives up:
+/// a steady periodic present cadence strobes on Tahoe (experiment 3 still degraded over
+/// minutes of idle), so once the lights stay put the app must go idle between real
+/// frames instead of ticking away.
+#[cfg(target_os = "macos")]
+const SETTLE_DELAYS: [f64; 7] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0];
+#[cfg(target_os = "macos")]
+const SETTLE_FORGET: f64 = 30.0;
+
+/// When the once-a-minute lights-move report last ran, in ms since the Unix epoch
+/// (0 = never): the outer `sync` logs `mac::take_moves()`'s count against it.
+#[cfg(target_os = "macos")]
+static LAST_REPORT: AtomicU64 = AtomicU64::new(0);
+
+/// EXPERIMENT 4: one step of the lights settle loop (`sync`): the window re-checks the
+/// lights at [`SETTLE_DELAYS`]' gaps, widening from 100 ms to 10 s, until
+/// [`SETTLE_FORGET`] passes since the last layout change (`changed`) or real move
+/// (`moved`) without another move — then it gives up (logging once), and only real
+/// frames look again until something reopens the window. Returns the window's end, the
+/// next gap's index, and whether the loop gave up.
+#[cfg(target_os = "macos")]
+fn settle_step(changed: bool, moved: bool, now: f64, until: f64, delay: usize, gave_up: bool) -> (f64, usize, bool) {
+    let (until, delay, gave_up) = if changed { (now + SETTLE_FORGET, 0, false) } else { (until, delay, gave_up) };
+    let (until, delay, gave_up) = if moved { (until.max(now + SETTLE_FORGET), 0, false) } else { (until, delay, gave_up) };
+    let gave_up = if !gave_up && now >= until {
+        log::info!("lights settle: no re-displacement after 30 s, stopping re-checks");
+        true
+    } else {
+        gave_up
+    };
+    (until, delay, gave_up)
+}
+
 /// Once a frame, before drawing: macOS keeps the traffic lights on the app's top row, and
 /// Windows forgets where the maximize button was until it's drawn again (not in the mini
 /// player or full screen). `full` means the full window layout is showing — the lights
@@ -424,7 +460,8 @@ pub fn sidebar_button_rect(ctx: &egui::Context, open_right: f32, back: Rect, col
 /// macOS puts them back where its own title strip would have them when it lays the
 /// window out again (resized, full screen left, the frame back after the mini player),
 /// and that can come after the frame drawn for the change. So for a moment after one,
-/// it's looked at again a few times a second, until they stay put.
+/// it's looked at again, on re-checks that widen out (100 ms to 10 s) until they stay
+/// put — then the loop stops, and only real frames look again.
 pub fn sync(ctx: &egui::Context, full: bool, pill: bool) {
     #[cfg(windows)]
     frame::snap_forget();
@@ -439,16 +476,31 @@ pub fn sync(ctx: &egui::Context, full: bool, pill: bool) {
     // early-returns as before.
     mac::layer_treatment(pill);
     #[cfg(target_os = "macos")]
+    // EXPERIMENT 4: how often the lights actually move, once a minute. If the count
+    // stays high while nothing is happening, macOS keeps re-displacing them by itself
+    // and the settle loop below only answers it; at zero with the flicker persisting,
+    // the loop isn't what sustains it.
+    {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let last = LAST_REPORT.load(Ordering::Relaxed);
+        if ms > 0 && (last == 0 || ms.saturating_sub(last) >= 60_000) {
+            if LAST_REPORT.compare_exchange(last, ms, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                log::info!("lights: {} moves in the last 60 s", mac::take_moves());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
     if inset() {
         let id = Id::unique("titlebar-sync");
         let (now, state) = ctx.input(|i| (i.time, (i.viewport().inner_rect.map(|r| r.size()), i.viewport().fullscreen, i.focused)));
-        let (last, until) = ctx.data(|d| d.get_temp::<((Option<egui::Vec2>, Option<bool>, bool), f64)>(id)).map_or((None, 0.0), |(l, u)| (Some(l), u));
-        let until = if last != Some(state) { now + 1.0 } else { until };
+        let (last, until, delay, gave_up) = ctx.data(|d| d.get_temp::<((Option<egui::Vec2>, Option<bool>, bool), f64, usize, bool)>(id)).map_or((None, 0.0, 0, false), |(l, u, d, g)| (Some(l), u, d, g));
+        let changed = last != Some(state);
         let moved = mac::sync(full, pill, f64::from(HEIGHT) / 2.0, f64::from(LIGHTS_X));
-        let until = if moved { until.max(now + 0.5) } else { until };
-        ctx.data_mut(|d| d.insert_temp(id, (state, until)));
-        if now < until {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let (until, delay, gave_up) = settle_step(changed, moved, now, until, delay, gave_up);
+        ctx.data_mut(|d| d.insert_temp(id, (state, until, (delay + 1).min(SETTLE_DELAYS.len() - 1), gave_up)));
+        if now < until && !gave_up {
+            // Capped at the window's end, so the give-up lands on time.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(SETTLE_DELAYS[delay].min(until - now)));
         }
     }
     let _ = (ctx, full, pill);
@@ -923,7 +975,7 @@ pub use mac::set_mini;
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, Ordering};
 
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, Message};
@@ -1192,6 +1244,16 @@ mod mac {
         NSProcessInfo::processInfo().operatingSystemVersion().majorVersion
     }
 
+    /// EXPERIMENT 4: actual lights moves (`move_lights` displacements) since the last
+    /// `take_moves` — the outer `sync` reports it once a minute.
+    static MOVES: AtomicU64 = AtomicU64::new(0);
+
+    /// How many lights moves there were since the last call, resetting the count (the
+    /// outer `sync`'s once-a-minute log).
+    pub fn take_moves() -> u64 {
+        MOVES.swap(0, Ordering::Relaxed)
+    }
+
     /// Move the traffic lights themselves: the close, minimize and zoom widget views,
     /// each by (`dx`, `down`) — `down` towards the window's bottom — inside the bar
     /// that holds them. The bar and the container above it stay at the window's top
@@ -1225,6 +1287,7 @@ mod mac {
         for light in [close, mini, zoom] {
             move_light(light, dx, down);
         }
+        MOVES.fetch_add(1, Ordering::Relaxed);
         true
     }
 
@@ -1872,5 +1935,39 @@ mod tap_tests {
         let (started_drag, under_dragged) = run_drag(pos2(220.0, 20.0), pos2(245.0, 20.0), true);
         assert!(!started_drag);
         assert!(!under_dragged);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod settle_tests {
+    use super::{SETTLE_DELAYS, SETTLE_FORGET, settle_step};
+
+    /// EXPERIMENT 4's loop: the re-checks widen 100 ms out to 10 s, the last one capped
+    /// at the window's end so the give-up lands 30 s after the last change, it logs once
+    /// and stays given up, and a real move reopens the window at the first gap.
+    #[test]
+    fn rechecks_widen_then_stop_and_a_move_rewinds_them() {
+        // A layout change opens the window 30 s out, first re-check 100 ms away.
+        let (mut until, mut delay, mut gave_up) = settle_step(true, false, 10.0, 0.0, 0, false);
+        assert_eq!((until, delay, gave_up), (40.0, 0, false));
+        // Idle re-checks: each frame schedules at its gap and widens it, until the
+        // window closes and the loop gives up exactly at its end.
+        let mut now = 10.0;
+        let mut gaps = Vec::new();
+        while !gave_up {
+            gaps.push(SETTLE_DELAYS[delay]);
+            now += SETTLE_DELAYS[delay].min(until - now);
+            (until, delay, gave_up) = settle_step(false, false, now, until, delay, gave_up);
+            delay = (delay + 1).min(SETTLE_DELAYS.len() - 1);
+        }
+        assert_eq!(&gaps[..6], &[0.1, 0.2, 0.5, 1.0, 2.0, 5.0]);
+        assert!(gaps[6..].iter().all(|g| *g <= 10.0));
+        assert!((now - (10.0 + SETTLE_FORGET)).abs() < 1e-9, "gave up at {now}, want {}", 10.0 + SETTLE_FORGET);
+        // Given up stays given up: settled frames don't re-log or reschedule.
+        let (_, _, still) = settle_step(false, false, now, until, delay, gave_up);
+        assert!(still);
+        // A real move reopens the window and rewinds to the first gap.
+        let (until, delay, gave_up) = settle_step(false, true, now, until, delay, gave_up);
+        assert_eq!((until, delay, gave_up), (now + SETTLE_FORGET, 0, false));
     }
 }
