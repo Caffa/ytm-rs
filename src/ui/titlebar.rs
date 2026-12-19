@@ -429,6 +429,16 @@ pub fn sync(ctx: &egui::Context, full: bool, pill: bool) {
     #[cfg(windows)]
     frame::snap_forget();
     #[cfg(target_os = "macos")]
+    // EXPERIMENT 3: the one-time CAMetalLayer treatment runs here — on the path
+    // every frame takes in both strip modes — not only inside `mac::sync`, which
+    // `YTM_NATIVE_TITLEBAR=1` sessions never reach (their experiment-2 cells never
+    // got the treatment). Still one-shot: `set_layer_backing`'s atoms gate it to a
+    // single touch, and `presentsWithTransaction` is never toggled (ebiten#3478).
+    // The same `pill` the call site provides passes through (under wgpu it's
+    // force-off anyway); Glow is unaffected — no CAMetalLayer, so the class check
+    // early-returns as before.
+    mac::layer_treatment(pill);
+    #[cfg(target_os = "macos")]
     if inset() {
         let id = Id::unique("titlebar-sync");
         let (now, state) = ctx.input(|i| (i.time, (i.viewport().inner_rect.map(|r| r.size()), i.viewport().fullscreen, i.focused)));
@@ -998,11 +1008,7 @@ mod mac {
         // show a half-applied title bar — the white flash on the repaints that move
         // the lights (#383).
         without_actions(|| {
-            let mut backed = set_backing(&window, pill);
-            // The drawing layer's backing follows the mode's as well, so whatever
-            // macOS samples between the relayout and the next painted frame is the
-            // app's colour, never white (#383).
-            backed |= set_layer_backing(pill);
+            let backed = set_backing(&window, pill);
             let mask = window.styleMask();
             // Borderless is the compact pill; full screen has macOS's own top, sliding down.
             if !mask.contains(NSWindowStyleMask::Titled) || mask.contains(NSWindowStyleMask::FullScreen) {
@@ -1170,6 +1176,15 @@ mod mac {
         let color = (!pill).then(|| CGColor::new_generic_rgb(12.0 / 255.0, 12.0 / 255.0, 12.0 / 255.0, 1.0));
         layer.setBackgroundColor(color.as_deref());
         true
+    }
+
+    /// EXPERIMENT 3: the layer treatment on the outer [`sync`]'s every-frame path,
+    /// where both strip modes land (see the call there). Under `without_actions`,
+    /// like `mac::sync` used to give it, so the backing change applies in a single
+    /// composite. One-shot: `set_layer_backing`'s atoms make every later call a
+    /// no-op, and `presentsWithTransaction` is never toggled (ebiten#3478).
+    pub fn layer_treatment(pill: bool) -> bool {
+        without_actions(|| set_layer_backing(pill))
     }
 
     /// The macOS major version, e.g. 26 on Tahoe.
