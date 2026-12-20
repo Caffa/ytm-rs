@@ -2146,7 +2146,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let spread = [chrome.transport_gap.clamp(0.7, 1.5), bar_scale * chrome.transport_scale.clamp(0.75, 1.5)];
     let shift = chrome.transport_shift + chrome.transport_shift_frac * full.width();
     // With the song in the middle, the transport's middle, on the left: closer to the edge by
-    // as much as shuffle and repeat took, once they've folded away.
+    // as much as shuffle, repeat and copy link took, once they've folded away.
     let left_transport_x = |fold: usize| row.left() + 130.0 + shift - (transport_half(false, 0, spread) - transport_half(false, fold, spread));
     // Where the song goes with its text `song_text` wide: (art's middle, text's left, room for
     // it with the song in the middle, where its buttons end).
@@ -2482,6 +2482,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if ends && ctl(ui, outer, rep_icon, crate::tr!("ui-repeat"), rep_on, 18.0) {
         app.queue.repeat = app.queue.repeat.next();
     }
+    // Copy link, as the song's menu and the palette have it, for what's playing. Right of
+    // repeat, and gone with it in a narrow window: those are other ways in.
+    if ends && ctl(ui, transport_link_dx(tight), icon::LINK, crate::tr!("ui-copy-link"), false, 18.0)
+        && let Some(t) = app.playing_track().cloned()
+    {
+        app.actions.push(Action::Share(Target::Song(t)));
+    }
     let play_size = chrome.play_scale.clamp(0.8, 1.5);
     let pr = Rect::from_center_size(center, Vec2::splat(46.0 * play_size));
     let presp = ui.interact(pr, ui.scope_id().with("play"), Sense::click());
@@ -2742,11 +2749,18 @@ fn transport_dx(tight: bool) -> (f32, f32) {
     if tight { (108.0, 56.0) } else { (124.0, 64.0) }
 }
 
-/// Half the player bar's transport as it's drawn: to repeat's far edge, or with shuffle
-/// and repeat folded away (`fold` 4 on), to next's.
-fn transport_half(tight: bool, fold: usize, look: [f32; 2]) -> f32 {
+/// How far the player bar's copy link sits right of its middle: past repeat by the step
+/// previous and next take from shuffle and repeat. Its right edge is the transport's.
+fn transport_link_dx(tight: bool) -> f32 {
     let (outer, inner) = transport_dx(tight);
-    let end = if fold >= 4 { transport_button(egui::Pos2::ZERO, inner, 22.0, look) } else { transport_button(egui::Pos2::ZERO, outer, 18.0, look) };
+    outer + inner
+}
+
+/// Half the player bar's transport as it's drawn: to copy link's far edge, or with shuffle,
+/// repeat and copy link folded away (`fold` 4 on), to next's.
+fn transport_half(tight: bool, fold: usize, look: [f32; 2]) -> f32 {
+    let (_, inner) = transport_dx(tight);
+    let end = if fold >= 4 { transport_button(egui::Pos2::ZERO, inner, 22.0, look) } else { transport_button(egui::Pos2::ZERO, transport_link_dx(tight), 18.0, look) };
     end.right()
 }
 
@@ -2791,8 +2805,8 @@ fn left_transport(row: egui::Rangef, song_x: Option<f32>, right: f32, time_w: f3
 /// another way in fold away. A window narrower than the least it asks for, as a tiling window
 /// manager makes it (#685), gives them up in turn, until the transport fits in the bar and the
 /// title has some room before it: where it plays (in Settings), the mini player and lyrics (in
-/// the command palette), shuffle and repeat (both), the song's heart and menu (a right click
-/// on the song has them), the queue (Q).
+/// the command palette), shuffle, repeat and copy link (all three), the song's heart and menu (a
+/// right click on the song has them), the queue (Q).
 fn song_left_fold(row: egui::Rangef, song_x: Option<f32>, speed: f32, time_w: f32, disliked: bool, look: [f32; 2]) -> usize {
     (0..6)
         .find(|&fold| {
@@ -3214,7 +3228,7 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BG_BRIGHTNESS, BG_SPEED, QUEUE_W, autoplay_toggle, bar_right_buttons, cover_least_x, cover_play_rect, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, save_anim_speed, search_box_layout, song_left_fold, tempo_parts, transport_button, transport_dx};
+    use super::{BG_BRIGHTNESS, BG_SPEED, QUEUE_W, autoplay_toggle, bar_right_buttons, cover_least_x, cover_play_rect, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, save_anim_speed, search_box_layout, song_left_fold, tempo_parts, transport_button, transport_dx, transport_half, transport_link_dx};
 
     /// The bars take a flat page colour, and are unchanged without one.
     #[test]
@@ -3347,8 +3361,8 @@ mod tests {
                 let right = bar_right_buttons(fold);
                 let (tight, half, mid, _) = left_transport(row, song_x, right, 80.0, fold, disliked, flat);
                 // The buttons as drawn end where its half says.
-                let (outer, inner) = transport_dx(tight);
-                let end = if fold < 4 { transport_button(egui::pos2(mid, 0.0), outer, 18.0, flat) } else { transport_button(egui::pos2(mid, 0.0), inner, 22.0, flat) };
+                let (_, inner) = transport_dx(tight);
+                let end = if fold < 4 { transport_button(egui::pos2(mid, 0.0), transport_link_dx(tight), 18.0, flat) } else { transport_button(egui::pos2(mid, 0.0), inner, 22.0, flat) };
                 assert!((end.right() - (mid + half)).abs() < 0.01, "{width} {song:?}");
                 // Inside the bar, clear of the volume's icon and the buttons on the right, ...
                 assert!(mid - half >= row.min - 0.5, "{width} {song:?}: fold {fold}");
@@ -3363,7 +3377,9 @@ mod tests {
                     assert!(width < least || x + title + tail + 14.0 <= mid - half, "{width} {disliked}: fold {fold}");
                 }
                 // As wide as the window's least, or wider, nothing folds and it's in the middle.
-                if width >= 760 && !disliked {
+                // 870 is the least such width with copy link past repeat: below it the transport
+                // shifts off centre to keep clear of the right-hand buttons before anything folds.
+                if width >= 870 && !disliked {
                     assert_eq!(fold, 0, "{width} {song:?}");
                     assert_eq!(mid, row.center(), "{width} {song:?}");
                 }
@@ -3392,11 +3408,23 @@ mod tests {
                         let (outer, inner) = transport_dx(tight);
                         let next = transport_button(egui::pos2(x, 0.0), inner, 22.0, look);
                         let repeat = transport_button(egui::pos2(x, 0.0), outer, 18.0, look);
-                        let end = if fold < 4 { next.right().max(repeat.right()) } else { next.right() };
+                        let link = transport_button(egui::pos2(x, 0.0), transport_link_dx(tight), 18.0, look);
+                        let end = if fold < 4 { next.right().max(repeat.right()).max(link.right()) } else { next.right() };
                         assert!(cover_left >= end + 10.0 - 0.01, "{}: fold {fold}, cover {art_side}", preset.name);
                     }
                 }
             }
+        }
+    }
+
+    /// Copy link sits past repeat and, until fold 4, ends the transport: half the bar's width
+    /// reaches its right edge, and nothing before repeat runs under it.
+    #[test]
+    fn copy_link_ends_the_transport_s_right_half() {
+        for tight in [false, true] {
+            let at = |dx, size| transport_button(egui::pos2(0.0, 0.0), dx, size, [1.0, 1.0]);
+            assert!(at(transport_link_dx(tight), 18.0).left() >= at(transport_dx(tight).0, 18.0).right(), "tight {tight}");
+            assert_eq!(at(transport_link_dx(tight), 18.0).right(), transport_half(tight, 0, [1.0, 1.0]));
         }
     }
 
