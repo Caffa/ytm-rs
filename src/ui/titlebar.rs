@@ -459,10 +459,10 @@ pub fn sync(ctx: &egui::Context, full: bool, pill: bool) {
     {
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let last = LAST_REPORT.load(Ordering::Relaxed);
-        if ms > 0 && (last == 0 || ms.saturating_sub(last) >= 60_000) {
-            if LAST_REPORT.compare_exchange(last, ms, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-                log::info!("lights: {} moves in the last 60 s", mac::take_moves());
-            }
+        if ms > 0 && (last == 0 || ms.saturating_sub(last) >= 60_000)
+            && LAST_REPORT.compare_exchange(last, ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        {
+            log::info!("lights: {} moves in the last 60 s", mac::take_moves());
         }
     }
     #[cfg(target_os = "macos")]
