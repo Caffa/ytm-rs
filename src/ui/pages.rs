@@ -4290,6 +4290,10 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         settings_zoom(ui);
     });
     settings_section(ui, tr!("settings-section-layout"), None, None, |ui| {
+        setting_row(ui, tr!("settings-copy-link-button"), Some(tr!("settings-copy-link-button-desc")), |ui| {
+            toggle(ui, &mut app.copy_link_on, tr!("settings-copy-link-button"));
+        });
+        divider(ui);
         setting_row(ui, tr!("settings-centered-search-bar"), Some(tr!("settings-centered-search-bar-desc")), |ui| {
             toggle(ui, &mut app.centered_search_bar, tr!("settings-centered-search-bar"));
         });

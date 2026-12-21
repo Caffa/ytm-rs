@@ -2439,7 +2439,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let right_button_step = 40.0;
     let speed_w = if app.tempo_on { right_button_step } else { 0.0 };
     // The right-hand buttons left with `fold` of them folded away (see `song_left_fold`), speed too.
-    let right_buttons = |fold: usize| bar_right_buttons(fold, true) + speed_w;
+    let right_buttons = |fold: usize| bar_right_buttons(fold, app.copy_link_on) + speed_w;
     // How the theme spreads and scales the transport's buttons.
     let spread = [chrome.transport_gap.clamp(0.7, 1.5), bar_scale * chrome.transport_scale.clamp(0.75, 1.5)];
     let shift = chrome.transport_shift + chrome.transport_shift_frac * full.width();
@@ -2484,7 +2484,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         // As few folded as leave the volume's icon its room right of the song.
         (0..6).find(|&fold| fits(place(plain_text, fold, song_tail).3, fold).2 >= 36.0).unwrap_or(6)
     } else {
-        song_left_fold(row.x_range(), left_x, speed_w, time_w, disliked, true, spread)
+        song_left_fold(row.x_range(), left_x, speed_w, time_w, disliked, app.copy_link_on, spread)
     };
     // The album only takes room that's free: never the volume slider's or the time's.
     let room_at = |song_end: f32| {
@@ -2921,8 +2921,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if right_btn(ui, if app.np_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, crate::tr!("ui-now-playing"), app.np_open).clicked() {
         app.actions.push(Action::OpenNowPlaying(!app.np_open));
     }
-    // Copy link: the song playing, as the bar's song menu shares it; gone once the bar folds twice.
-    if fold < 2 && let Some(t) = app.playing_track() {
+    // Copy link: the song playing, as the bar's song menu shares it; gone once the bar
+    // folds twice or it's switched off in Settings.
+    if app.copy_link_on && fold < 2 && let Some(t) = app.playing_track() {
         let target = Target::Song(t.clone());
         if super::actions::shareable(&target) && right_btn(ui, icon::LINK, crate::tr!("ui-copy-link"), false).clicked() {
             app.actions.push(Action::Share(target));
@@ -3092,7 +3093,8 @@ pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str
 
 /// The player bar's right-hand buttons, with `fold` of the bar's buttons folded away (see
 /// `song_left_fold`): now playing, the mini player, the queue, lyrics and where it plays,
-/// and the song's copy link while the mini player's there, 40 apart. Volume and speed aside.
+/// and the song's copy link, if `copy_link` is on, while the mini player's there, 40 apart.
+/// Volume and speed aside.
 fn bar_right_buttons(fold: usize, copy_link: bool) -> f32 {
     (5 + usize::from(copy_link && fold < 2) - fold.min(3) - usize::from(fold >= 6)) as f32 * 40.0
 }

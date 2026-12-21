@@ -1005,6 +1005,8 @@ pub struct App {
     quality_badge: bool,
     /// Center the search box in the top bar when there is room.
     centered_search_bar: bool,
+    /// The Copy link button in the player bar (saved; on unless switched off).
+    copy_link_on: bool,
     /// On a wide song list, the artists in a column of their own instead of under the title.
     artist_column: bool,
     /// Leave every cover as the neutral tile and fetch none (see `crate::covers`).
@@ -1768,6 +1770,7 @@ impl App {
             seek_knob_always: get("seek_knob_always").is_some_and(|v| v == "1"),
             quality_badge: get("quality_badge").is_some_and(|v| v == "1"),
             centered_search_bar: get("centered_search_bar").is_some_and(|v| v == "1"),
+            copy_link_on: get("copy_link").is_none_or(|v| v != "0"),
             artist_column: artist_column(get("artist_column").as_deref()),
             hide_covers: get("hide_covers").is_some_and(|v| v == "1"),
             time_left: get("time_left").is_some_and(|v| v == "1"),
@@ -3634,6 +3637,7 @@ impl App {
         storage.set_string("seek_knob_always", b(self.seek_knob_always));
         storage.set_string("quality_badge", b(self.quality_badge));
         storage.set_string("centered_search_bar", b(self.centered_search_bar));
+        storage.set_string("copy_link", b(self.copy_link_on));
         storage.set_string("artist_column", b(self.artist_column));
         storage.set_string("hide_covers", b(self.hide_covers));
         storage.set_string("time_left", b(self.time_left));
