@@ -1770,7 +1770,7 @@ impl App {
             seek_knob_always: get("seek_knob_always").is_some_and(|v| v == "1"),
             quality_badge: get("quality_badge").is_some_and(|v| v == "1"),
             centered_search_bar: get("centered_search_bar").is_some_and(|v| v == "1"),
-            copy_link_on: get("copy_link").is_none_or(|v| v != "0"),
+            copy_link_on: get("copy_link").is_none_or(|v| v == "1"),
             artist_column: artist_column(get("artist_column").as_deref()),
             hide_covers: get("hide_covers").is_some_and(|v| v == "1"),
             time_left: get("time_left").is_some_and(|v| v == "1"),
@@ -4160,6 +4160,19 @@ mod artist_column_tests {
         let back = super::settings_file::parse(&text).unwrap();
         assert_eq!(back.get("artist_column").map(String::as_str), Some("1"));
         assert!(super::artist_column(back.get("artist_column").map(String::as_str)));
+    }
+}
+
+#[cfg(test)]
+mod copy_link_tests {
+    #[test]
+    fn the_copy_link_toggle_is_saved_and_goes_in_a_settings_file() {
+        let src = include_str!("mod.rs");
+        assert!(src.contains(concat!("storage.set_string(\"copy_link\"", ", b(self.copy_link_on));")));
+        assert!(super::settings_file::KEYS.contains(&"copy_link"));
+        let text = super::settings_file::export(|k| (k == "copy_link").then(|| "0".to_owned()));
+        let back = super::settings_file::parse(&text).unwrap();
+        assert_eq!(back.get("copy_link").map(String::as_str), Some("0"));
     }
 }
 
