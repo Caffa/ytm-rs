@@ -555,8 +555,6 @@ const PAGE_SHADE_TOP: f32 = 0.12;
 /// The least the player bar's title gets before the thumbs-down, and then other buttons,
 /// make way for it.
 const MIN_TITLE_W: f32 = 80.0;
-/// The song's radio beside its heart in the player bar: as wide as the step to the next button.
-const RADIO_W: f32 = 36.0;
 /// The least of an album name the player bar's byline shows after the artists.
 const ALBUM_MIN_W: f32 = 48.0;
 
@@ -2448,10 +2446,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let left_transport_x = |fold: usize| row.left() + 130.0 + shift - (transport_half(false, 0, spread) - transport_half(false, fold, spread));
     // Where the song goes with its text `song_text` wide: (art's middle, text's left, room for
     // it with the song in the middle, where its buttons end).
-    let place = |song_text: f32, fold: usize, tail: f32| {
+    let place = |song_text: f32, fold: usize| {
         let art_x = if song_middle {
             // The song centred in the bar, never under the transport to its left.
-            let block = art_side + 14.0 + song_text.min(title_w(f32::INFINITY)) + tail;
+            let block = art_side + 14.0 + song_text.min(title_w(f32::INFINITY)) + song_tail;
             (row.center().x - block / 2.0 + art_side / 2.0).max(cover_least_x(left_transport_x(fold), fold, spread, art_side))
         } else {
             row.left() + 30.0
@@ -2459,12 +2457,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         // A record peeking out of the thumbnail takes room before the title.
         let song_x = art_x + art_side / 2.0 + 14.0 + chrome.disc_secs.map_or(0.0, |_| art_side * 0.46);
         // Leave room for the right-hand controls even when volume has folded into its icon.
-        let middle_room = row.right() - right_buttons(fold) - 40.0 - tail - song_x;
-        let song_end = song_x + if track.is_some() { song_text.min(title_w(middle_room)) + tail } else { 0.0 };
+        let middle_room = row.right() - right_buttons(fold) - 40.0 - song_tail - song_x;
+        let song_end = song_x + if track.is_some() { song_text.min(title_w(middle_room)) + song_tail } else { 0.0 };
         (art_x, song_x, middle_room, song_end)
     };
     // With the song on the left, where its title starts.
-    let left_x = track.is_some().then(|| place(plain_text, 0, song_tail).1);
+    let left_x = track.is_some().then(|| place(plain_text, 0).1);
     let transport_at = |fold: usize| left_transport(row.x_range(), left_x, right_buttons(fold), time_w, fold, disliked, spread);
     // Room between the repeat button's edge (plus a gap) and the speed/output/lyrics/queue/expand/
     // mini player buttons. The volume with its slider takes 140 px plus the time; the icon alone, 36.
@@ -2482,7 +2480,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     };
     let fold = if song_middle {
         // As few folded as leave the volume's icon its room right of the song.
-        (0..6).find(|&fold| fits(place(plain_text, fold, song_tail).3, fold).2 >= 36.0).unwrap_or(6)
+        (0..6).find(|&fold| fits(place(plain_text, fold).3, fold).2 >= 36.0).unwrap_or(6)
     } else {
         song_left_fold(row.x_range(), left_x, speed_w, time_w, disliked, app.copy_link_on, spread)
     };
@@ -2491,8 +2489,8 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let (tight, compact_vol, free) = fits(song_end, fold);
         (tight, compact_vol, free >= if compact_vol { 36.0 } else { 140.0 } + time_w)
     };
-    let album_fits = room_at(place(album_text, fold, song_tail).3) == room_at(place(plain_text, fold, song_tail).3);
-    let (art_x, song_x, middle_room, song_end) = place(if album_fits { album_text } else { plain_text }, fold, song_tail);
+    let album_fits = room_at(place(album_text, fold).3) == room_at(place(plain_text, fold).3);
+    let (art_x, song_x, middle_room, song_end) = place(if album_fits { album_text } else { plain_text }, fold);
     let (tight, compact_vol, time_fits) = room_at(song_end);
     let half = transport_half(tight, fold, spread);
     let mid = transport_at(fold).2;
@@ -2503,22 +2501,6 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // song keeps it, alone once the heart and menu have folded away too.
     let show_dislike = disliked || show_dislike && fold < 5 && (song_middle || mid - half - 32.0 - 116.0 - song_x >= MIN_TITLE_W);
     let song_tail = least_tail(fold, show_dislike);
-
-    // The song's radio, beside the heart, only while nothing else gives way for it (see
-    // `radio_shown`): with it counted, the title keeps its least width, and the transport its
-    // place with the song on the left, or the room right of the song (the album's too) the
-    // volume's slider with the song in the middle of the bar.
-    let wide = song_tail + RADIO_W;
-    let (title, in_place, free) = if song_middle {
-        let with = |text: f32| place(text, fold, wide);
-        (with(plain_text).2, true, fits(with(if album_fits { album_text } else { plain_text }).3, fold).2)
-    } else {
-        (mid - half - 32.0 - wide - song_x, transport_mid(row.x_range(), half, right_buttons(fold), Some(song_x), wide) == mid, f32::INFINITY)
-    };
-    let radio = track.is_some() && radio_shown(fold, title, in_place, free, time_w);
-    // With it the song's block is that much wider: placed again, in the middle of the bar as before.
-    let (art_x, song_x, middle_room, _) = if radio { place(if album_fits { album_text } else { plain_text }, fold, wide) } else { (art_x, song_x, middle_room, song_end) };
-    let song_tail = if radio { wide } else { song_tail };
 
     // Left: now playing
     if let Some(t) = &track {
@@ -2699,13 +2681,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let text_end = (tr.right() + pill_w).max(ax).min(x + w + pill_w);
         let lpos = pos2(text_end + 24.0, cy);
         let lr = Rect::from_center_size(lpos, Vec2::splat(36.0));
-        // The song's radio comes next where the bar has its room, then the thumbs-down.
-        let rpos = lpos + vec2(RADIO_W, 0.0);
-        let rr = Rect::from_center_size(rpos, Vec2::splat(34.0));
-        let after = if radio { rpos } else { lpos };
-        let dpos = after + vec2(36.0, 0.0);
+        let dpos = lpos + vec2(36.0, 0.0);
         let dr = Rect::from_center_size(dpos, Vec2::splat(34.0));
-        let menu_x = if show_dislike { dpos.x } else { after.x };
+        let menu_x = if show_dislike { dpos.x } else { lpos.x };
         let kr = Rect::from_center_size(pos2(menu_x + 34.0, cy), Vec2::splat(30.0));
         if let (Some(slot), Some([a, r])) = (block_slot, chrome.track_block) {
             // Around the heart and menu, or with them folded away, the text.
@@ -2760,22 +2738,6 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             }
             if gesture.activate && let Some(action) = app.heard_like_action(!liked) {
                 app.actions.push(action);
-            }
-            // Its radio, as the song menu's Start radio: beside the heart, and hidden at rest
-            // with it where the theme hides the heart (see `show_like`).
-            if radio {
-                let name = crate::tr!("player-start-radio");
-                let rresp = named(ui.interact(rr, ui.scope_id().with("song-radio"), Sense::click()), name)
-                    .on_hover_text(name)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                let rh = theme::anim_bool(ui.ctx(), rresp.id.with("h"), rresp.hovered(), 0.15);
-                let shown = theme::anim_bool(ui.ctx(), rresp.id.with("show"), !chrome.like_on_hover || on_song || rresp.has_focus(), 0.15);
-                ui.painter().circle_filled(rpos, rr.width() / 2.0, theme::glass(0.1 * rh));
-                icon_at(ui, rpos, icon::RADIO, 19.0, theme::with_alpha(theme::lerp_color(theme::text_dim(), theme::text(), rh), shown));
-                widgets::focus_ring(ui, &rresp, rr, rr.width() / 2.0);
-                if rresp.clicked() {
-                    app.actions.push(Action::Radio(t.clone()));
-                }
             }
             if show_dislike {
                 super::ratings::player_button(app, ui, dr, t, rating_size, show_like);
@@ -2928,6 +2890,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         if super::actions::shareable(&target) && right_btn(ui, icon::LINK, crate::tr!("ui-copy-link"), false).clicked() {
             app.actions.push(Action::Share(target));
         }
+    }
+    // Start radio: the song playing, as the bar's song menu starts it; gone once the bar
+    // folds twice.
+    if fold < 2
+        && let Some(t) = app.playing_track()
+        && right_btn(ui, icon::RADIO, crate::tr!("player-start-radio"), false).clicked()
+    {
+        app.actions.push(Action::Radio(t.clone()));
     }
     if fold < 2 && right_btn(ui, icon::PICTURE_IN_PICTURE, crate::tr!("ui-mini-shortcut"), false).clicked() {
         app.actions.push(Action::Mini(true));
@@ -3092,11 +3062,11 @@ pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str
 // ------------------------------------------------------------------ queue drawer
 
 /// The player bar's right-hand buttons, with `fold` of the bar's buttons folded away (see
-/// `song_left_fold`): now playing, the mini player, the queue, lyrics and where it plays,
-/// and the song's copy link, if `copy_link` is on, while the mini player's there, 40 apart.
+/// `song_left_fold`): now playing, the song's radio and its copy link, if `copy_link` is
+/// on, while the mini player's there, then the queue, lyrics and where it plays, 40 apart.
 /// Volume and speed aside.
 fn bar_right_buttons(fold: usize, copy_link: bool) -> f32 {
-    (5 + usize::from(copy_link && fold < 2) - fold.min(3) - usize::from(fold >= 6)) as f32 * 40.0
+    (5 + usize::from(fold < 2) + usize::from(copy_link && fold < 2) - fold.min(3) - usize::from(fold >= 6)) as f32 * 40.0
 }
 
 /// One of the player bar's transport buttons, `dx` off its middle `center` with its icon
@@ -3140,14 +3110,6 @@ fn least_tail(fold: usize, dislike: bool) -> f32 {
     }
 }
 
-/// Whether the song's radio, `RADIO_W` more in its tail, shows beside the heart: only while
-/// nothing else gives way for it. Nothing is folded without it, the title keeps its least
-/// width besides it (`title` is the room it would have left), the transport stays where it
-/// is, and the room right of the song (`free`) still holds the volume's slider.
-fn radio_shown(fold: usize, title: f32, transport_in_place: bool, free: f32, time_w: f32) -> bool {
-    fold == 0 && title >= MIN_TITLE_W - 0.01 && transport_in_place && free >= 140.0 + time_w
-}
-
 /// With the song on the left of a bar spanning `row`, its title starting at `song_x`, the
 /// buttons right of the transport `right` wide, `fold` of the bar's buttons folded away and
 /// the time `time_w` wide: (the transport tightened, half its width, its middle, the room
@@ -3167,9 +3129,9 @@ fn left_transport(row: egui::Rangef, song_x: Option<f32>, right: f32, time_w: f3
 /// without a song), and `speed` wide for the speed button: how many of the buttons that have
 /// another way in fold away. A window about as narrow as it gets, or narrower still, as a tiling
 /// window manager makes it (#685), gives them up in turn, until the transport fits in the bar and
-/// the title has its least width before it: where it plays (in Settings), the song's copy link (in
-/// its menu), the mini player and lyrics (in the command palette), shuffle and repeat (both), the
-/// song's heart and menu (a right click on the song has them), the queue (Q).
+/// the title has its least width before it: where it plays (in Settings), the song's copy link
+/// and radio (in its menu), the mini player and lyrics (in the command palette), shuffle and
+/// repeat (both), the song's heart and menu (a right click on the song has them), the queue (Q).
 fn song_left_fold(row: egui::Rangef, song_x: Option<f32>, speed: f32, time_w: f32, disliked: bool, copy_link: bool, look: [f32; 2]) -> usize {
     (0..6)
         .find(|&fold| {
@@ -3623,7 +3585,7 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BG_BRIGHTNESS, BG_SPEED, MIN_TITLE_W, QUEUE_W, RADIO_W, SignInRoom, autoplay_toggle, bar_right_buttons, cover_least_x, cover_play_rect, floating_rect, floating_rect_beside, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, radio_shown, save_anim_speed, search_box_layout, sign_in_room, song_left_fold, tempo_parts, transport_button, transport_dx, transport_mid};
+    use super::{BG_BRIGHTNESS, BG_SPEED, MIN_TITLE_W, QUEUE_W, SignInRoom, autoplay_toggle, bar_right_buttons, cover_least_x, cover_play_rect, floating_rect, floating_rect_beside, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, save_anim_speed, search_box_layout, sign_in_room, song_left_fold, tempo_parts, transport_button, transport_dx};
 
     /// The bars take a flat page colour, and are unchanged without one.
     #[test]
@@ -3823,7 +3785,7 @@ mod tests {
     #[test]
     fn a_narrow_bar_folds_buttons_rather_than_overlap_them() {
         let flat = [1.0, 1.0];
-        // A song on the left, its title 67 in, disliked or not, and none playing; the time 80 wide (#685). The bar's copy link on, as Settings has it by default.
+        // A song on the left, its title 67 in, disliked or not, and none playing; the time 80 wide (#685). The bar's copy link on, as Settings has it by default, and the radio in its right-hand row with it.
         for (song, disliked) in [(Some(67.0), false), (Some(67.0), true), (None, false)] {
             let mut folded = 0;
             for width in (300..=1400).rev().step_by(5) {
@@ -3853,13 +3815,14 @@ mod tests {
                 }
                 // As wide as the window's least, or wider, the title keeps its least width with
                 // no more than one button gone; a little wider, none is and it's in the middle.
-                // The copy link counts in the bar's right-hand buttons: with it on (as here), the
-                // least is 780, and none folds from 835, where the transport sits in the middle.
-                if width >= 780 && !disliked {
+                // The copy link and the radio count in the bar's right-hand buttons: with the
+                // copy link on (as here), the least is 820, and none folds from 915, where the
+                // transport sits in the middle.
+                if width >= 820 && !disliked {
                     assert!(song_x.is_none_or(|x| mid - half - 32.0 - least_tail(fold, disliked) - x >= MIN_TITLE_W - 0.01), "{width} {song:?}");
                     assert!(fold <= 1, "{width} {song:?}: fold {fold}");
                 }
-                if width >= 835 && !disliked {
+                if width >= 915 && !disliked {
                     assert_eq!(fold, 0, "{width} {song:?}");
                     assert_eq!(mid, row.center(), "{width} {song:?}");
                 }
@@ -3895,36 +3858,26 @@ mod tests {
         }
     }
 
-    /// The bar's radio, beside its heart, waits until the window is wide enough that no button
-    /// folds to make room for it, the title keeps its least width and the transport stays put.
+    /// The bar's radio lives in its right-hand row, beside the copy link, not its heart: the
+    /// row is that much wider while the mini player's there, and the click starts the song's
+    /// mix as its song menu does.
     #[test]
-    fn the_bars_radio_waits_until_nothing_else_gives_way_for_it() {
-        let flat = [1.0, 1.0];
-        // A song on the left, its title 67 in, and none playing; the time 80 wide, like the fold
-        // test. The copy link button on, as Settings has it by default: it counts in the bar's
-        // right-hand buttons, and the window still leaves the radio its room from 875 on.
-        let radio_at = |width: f32| {
-            let row = egui::Rangef::new(16.0, width - 16.0);
-            let song_x = 83.0;
-            let fold = song_left_fold(row, Some(song_x), 0.0, 80.0, false, true, flat);
-            let wide = least_tail(fold, false) + RADIO_W;
-            let (_, half, mid, _) = left_transport(row, Some(song_x), bar_right_buttons(fold, true), 80.0, fold, false, flat);
-            radio_shown(fold, mid - half - 32.0 - wide - song_x, transport_mid(row, half, bar_right_buttons(fold, true), Some(song_x), wide) == mid, f32::INFINITY, 80.0)
-        };
-        assert!(!radio_at(760.0));
-        assert!(!radio_at(870.0));
-        assert!(radio_at(875.0));
-        assert!(radio_at(1400.0));
-        // Nothing of it folds, the title keeps its least width, the transport stays, and the
-        // volume's slider keeps the room it needs.
-        assert!(radio_shown(0, 80.0, true, 220.0, 80.0));
-        assert!(!radio_shown(0, 80.0, true, 219.9, 80.0));
-        assert!(!radio_shown(0, 79.9, true, f32::INFINITY, 80.0));
-        assert!(!radio_shown(1, 200.0, true, f32::INFINITY, 80.0));
-        assert!(!radio_shown(0, 200.0, false, f32::INFINITY, 80.0));
+    fn the_bars_radio_lives_in_its_right_hand_row() {
+        // At fold 0 the radio, copy link, mini player, queue, lyrics, where it plays and now
+        // playing are 7 buttons, 280 apart's worth; where it plays folds at 1, the radio,
+        // copy link and mini player at 2, lyrics at 3. With the copy link off, one fewer.
+        assert_eq!(bar_right_buttons(0, true), 280.0);
+        assert_eq!(bar_right_buttons(1, true), 240.0);
+        assert_eq!(bar_right_buttons(2, true), 120.0);
+        assert_eq!(bar_right_buttons(3, true), 80.0);
+        assert_eq!(bar_right_buttons(0, false), 240.0);
+        assert_eq!(bar_right_buttons(1, false), 200.0);
+        assert_eq!(bar_right_buttons(2, false), 120.0);
+        assert_eq!(bar_right_buttons(3, false), 80.0);
         // The bar pushes the playing song's mix, as its song menu does.
         let src = include_str!("shell.rs");
-        assert!(src.contains("app.actions.push(Action::Radio(t.clone()))"));
+        let code = src.split("#[cfg(test)]").next().unwrap_or("");
+        assert_eq!(code.matches("app.actions.push(Action::Radio(t.clone()))").count(), 1);
     }
 
     /// Off by default, the search box stays beside the navigation buttons with no leading gap.
