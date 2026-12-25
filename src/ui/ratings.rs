@@ -859,10 +859,11 @@ mod tests {
         }
     }
 
-    /// The row's radio, beside the heart: hidden at rest, shown with it on hover, and a click
-    /// on it starts the song's mix without playing the song.
+    /// the row's radio, beside the heart: hidden at rest, shown with it on hover, and a click
+    /// on it starts the song's mix, playing the seed as the song menu does, without the row's
+    /// own play click firing
     #[test]
-    fn a_rows_radio_starts_the_songs_mix_without_playing_it() {
+    fn a_rows_radio_starts_the_songs_mix_without_its_play_click() {
         use egui::{Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Shape, vec2};
 
         let track = Track { id: "audio".into(), title: "Song".into(), stands_for: Some("video".into()), ..Default::default() };
