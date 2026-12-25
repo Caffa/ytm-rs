@@ -2526,6 +2526,8 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     let opacity = if o.hidden { 0.45 } else if dimmed { 0.58 } else { 1.0 };
     let dur_w = row_duration_width(o.dur_w, o.queue_remove.is_some());
     let rating_w = if show_rating { 28.0 } else { 0.0 };
+    // The song's radio has as wide a column right of the heart's, and shows with it on hover.
+    let radio_w = rating_w;
     // Picking: the cover (left 54 px) plays, the rest of the row picks.
     let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 } else { rect.left() };
     let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), pos2(rect.right() - 42.0, rect.bottom()));
@@ -2620,7 +2622,7 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     }
     let right = rect.right() - 41.0 - rl.pad;
     let dim = theme::with_alpha(theme::text_dim(), rl.byline_alpha * opacity);
-    let text_right = right - dur_w - rating_w;
+    let text_right = right - dur_w - rating_w - radio_w;
     let avail = text_right - x;
     // An album's own artists are left out, so those rows keep the usual columns.
     let RowColumns { title_w, artist_x, album_x, plays_x } = row_columns(x, avail, o.show_album, o.plays_col, o.artist_col && !o.album_artists);
@@ -2729,6 +2731,23 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
                 SongRating::Dislike => Action::RemoveDislike(super::ratings::rating_id(t).to_owned()),
                 SongRating::Indifferent => Action::Like(super::ratings::rated_track(t), true),
             });
+        }
+    }
+    // The song's radio, as its menu's Start radio: right of the heart, shown with it.
+    if radio_w > 0.0 && like_on_hover {
+        let label = crate::tr!("player-start-radio");
+        let slot = Rect::from_center_size(pos2(text_right + rating_w + radio_w / 2.0, cy), Vec2::splat(26.0));
+        let button = named(ui.interact(slot, base.id.with("radio"), Sense::click()), label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let highlighted = button.hovered() || button.has_focus();
+        if hovered || button.has_focus() {
+            let ink = if !highlighted { dim } else if theme::light() { theme::text() } else { Color32::WHITE };
+            icon_at(ui, slot.center(), icon::RADIO, 14.0, ink);
+            focus_ring(ui, &button, slot, 13.0);
+        }
+        button.clone().on_hover_text(label);
+        if button.clicked() {
+            acts.push(Action::Radio(t.clone()));
         }
     }
     // Not `hovered`: the queue's drag grip counts as dragged from the press, which would hide
