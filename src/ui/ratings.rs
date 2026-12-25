@@ -827,7 +827,8 @@ mod tests {
                 let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), time: Some(time), events, ..Default::default() };
                 let mut output = ctx.run_ui(input, |ui| {
                     row_middle = ui.cursor().min + vec2(100.0, look.height / 2.0);
-                    slot = ui.cursor().min + vec2(ui.available_width() - 41.0 - look.pad - 14.0, look.height / 2.0);
+                    // The heart's slot, with the radio's column (28) right of it.
+                    slot = ui.cursor().min + vec2(ui.available_width() - 41.0 - look.pad - 14.0 - 28.0, look.height / 2.0);
                     played = widgets::track_row(ui, &track, &opts, &mut acts).clicked();
                 });
                 output.textures_delta.clear();
@@ -856,5 +857,51 @@ mod tests {
             }
             assert_eq!(played, rating.is_none() || !icons);
         }
+    }
+
+    /// The row's radio, beside the heart: hidden at rest, shown with it on hover, and a click
+    /// on it starts the song's mix without playing the song.
+    #[test]
+    fn a_rows_radio_starts_the_songs_mix_without_playing_it() {
+        use egui::{Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Shape, vec2};
+
+        let track = Track { id: "audio".into(), title: "Song".into(), stands_for: Some("video".into()), ..Default::default() };
+        let opts = widgets::RowOpts { number: None, show_album: false, plays_col: false, plays: None, dur_w: 0.0, current: false, playing: false, accent: Color32::RED, time: 0.0, liked: false, added: None, pick: false, selected: None, remove: None, queue_remove: None, album_artists: false, replays: false, hidden: false, artist_col: false };
+        let look = &crate::preset::active().app.row_look;
+        let ctx = Context::default();
+        crate::theme::install_fonts(&ctx, "", &[]);
+        ctx.data_mut(|d| d.insert_temp(rows_id(), Rows { enabled: true, icons: true, ..Default::default() }));
+
+        let mut time = 0.0;
+        let mut frame = |events| {
+            time += 0.1;
+            let mut row_middle = Pos2::ZERO;
+            let mut radio_slot = Pos2::ZERO;
+            let mut played = false;
+            let mut acts = Vec::new();
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), time: Some(time), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                row_middle = ui.cursor().min + vec2(100.0, look.height / 2.0);
+                // The radio's slot, right of the heart's (28 for the heart's column, 28 its own).
+                radio_slot = ui.cursor().min + vec2(ui.available_width() - 41.0 - look.pad - 14.0, look.height / 2.0);
+                played = widgets::track_row(ui, &track, &opts, &mut acts).clicked();
+            });
+            output.textures_delta.clear();
+            // The radio's glyph, centred in its slot like the heart's is in its own.
+            let radio = output.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(g)
+                if g.galley.mesh_bounds.is_positive() && (g.pos + g.galley.mesh_bounds.center().to_vec2()).distance(radio_slot) < 4.0));
+            (radio_slot, row_middle, radio, played, acts)
+        };
+
+        let (_, row_middle, radio, _, _) = frame(vec![]);
+        assert!(!radio, "idle");
+        let (radio_slot, _, radio, _, _) = frame(vec![Event::PointerMoved(row_middle)]);
+        assert!(radio, "hovered");
+        frame(vec![Event::PointerMoved(radio_slot)]);
+        let click = |pressed| Event::PointerButton { pos: radio_slot, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(vec![click(true)]);
+        let (_, _, _, played, acts) = frame(vec![click(false)]);
+        assert!(matches!(&acts[..], [Action::Radio(t)] if t.id == "audio" && t.stands_for == Some("video".into())));
+        assert!(!played);
     }
 }
