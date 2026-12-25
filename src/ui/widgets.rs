@@ -2526,7 +2526,7 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     let opacity = if o.hidden { 0.45 } else if dimmed { 0.58 } else { 1.0 };
     let dur_w = row_duration_width(o.dur_w, o.queue_remove.is_some());
     let rating_w = if show_rating { 28.0 } else { 0.0 };
-    // The song's radio has as wide a column right of the heart's, and shows with it on hover.
+    // The song's radio has as wide a column left of the heart's, always shown with it.
     let radio_w = rating_w;
     // Picking: the cover (left 54 px) plays, the rest of the row picks.
     let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 } else { rect.left() };
@@ -2698,7 +2698,7 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
             SongRating::Dislike => crate::tr!("ui-remove-dislike"),
             SongRating::Indifferent => crate::tr!("ui-like-song"),
         };
-        let slot = Rect::from_center_size(pos2(text_right + rating_w / 2.0, cy), Vec2::splat(26.0));
+        let slot = Rect::from_center_size(pos2(text_right + rating_w + rating_w / 2.0, cy), Vec2::splat(26.0));
         let button = named(ui.interact(slot, base.id.with(("rating", label)), Sense::click()), label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let gesture = super::ratings::like_gesture(ui, &button, super::ratings::rating_id(t), rating == SongRating::Like, None);
@@ -2733,18 +2733,16 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
             });
         }
     }
-    // The song's radio, as its menu's Start radio: right of the heart, shown with it.
+    // The song's radio, as its menu's Start radio: left of the heart, always shown.
     if radio_w > 0.0 && like_on_hover {
         let label = crate::tr!("player-start-radio");
-        let slot = Rect::from_center_size(pos2(text_right + rating_w + radio_w / 2.0, cy), Vec2::splat(26.0));
+        let slot = Rect::from_center_size(pos2(text_right + radio_w / 2.0, cy), Vec2::splat(26.0));
         let button = named(ui.interact(slot, base.id.with("radio"), Sense::click()), label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let highlighted = button.hovered() || button.has_focus();
-        if hovered || button.has_focus() {
-            let ink = if !highlighted { dim } else if theme::light() { theme::text() } else { Color32::WHITE };
-            icon_at(ui, slot.center(), icon::RADIO, 14.0, ink);
-            focus_ring(ui, &button, slot, 13.0);
-        }
+        let ink = if !highlighted { dim } else if theme::light() { theme::text() } else { Color32::WHITE };
+        icon_at(ui, slot.center(), icon::RADIO, 14.0, ink);
+        focus_ring(ui, &button, slot, 13.0);
         button.clone().on_hover_text(label);
         if button.clicked() {
             acts.push(Action::Radio(t.clone()));

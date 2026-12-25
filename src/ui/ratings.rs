@@ -827,8 +827,7 @@ mod tests {
                 let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), time: Some(time), events, ..Default::default() };
                 let mut output = ctx.run_ui(input, |ui| {
                     row_middle = ui.cursor().min + vec2(100.0, look.height / 2.0);
-                    // The heart's slot, with the radio's column (28) right of it.
-                    slot = ui.cursor().min + vec2(ui.available_width() - 41.0 - look.pad - 14.0 - 28.0, look.height / 2.0);
+                    slot = ui.cursor().min + vec2(ui.available_width() - 41.0 - look.pad - 14.0, look.height / 2.0);
                     played = widgets::track_row(ui, &track, &opts, &mut acts).clicked();
                 });
                 output.textures_delta.clear();
@@ -859,9 +858,8 @@ mod tests {
         }
     }
 
-    /// the row's radio, beside the heart: hidden at rest, shown with it on hover, and a click
-    /// on it starts the song's mix, playing the seed as the song menu does, without the row's
-    /// own play click firing
+    /// the row's radio, left of the heart, always shown: a click on it starts the song's mix,
+    /// playing the seed as the song menu does, without the row's own play click firing
     #[test]
     fn a_rows_radio_starts_the_songs_mix_without_its_play_click() {
         use egui::{Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Shape, vec2};
@@ -883,8 +881,8 @@ mod tests {
             let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), time: Some(time), events, ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
                 row_middle = ui.cursor().min + vec2(100.0, look.height / 2.0);
-                // The radio's slot, right of the heart's (28 for the heart's column, 28 its own).
-                radio_slot = ui.cursor().min + vec2(ui.available_width() - 41.0 - look.pad - 14.0, look.height / 2.0);
+                // The radio's slot, left of the heart's (28 its own column, 28 the heart's right of it).
+                radio_slot = ui.cursor().min + vec2(ui.available_width() - 41.0 - look.pad - 42.0, look.height / 2.0);
                 played = widgets::track_row(ui, &track, &opts, &mut acts).clicked();
             });
             output.textures_delta.clear();
@@ -894,9 +892,9 @@ mod tests {
             (radio_slot, row_middle, radio, played, acts)
         };
 
-        let (_, row_middle, radio, _, _) = frame(vec![]);
-        assert!(!radio, "idle");
-        let (radio_slot, _, radio, _, _) = frame(vec![Event::PointerMoved(row_middle)]);
+        let (radio_slot, row_middle, radio, _, _) = frame(vec![]);
+        assert!(radio, "idle");
+        let (_, _, radio, _, _) = frame(vec![Event::PointerMoved(row_middle)]);
         assert!(radio, "hovered");
         frame(vec![Event::PointerMoved(radio_slot)]);
         let click = |pressed| Event::PointerButton { pos: radio_slot, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
