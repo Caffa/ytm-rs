@@ -12,3 +12,7 @@ server/node_modules/
 target-bisect/
 result
 /.wrangler/
+
+# personal app backups stay on this Mac; the install script stays tracked
+personal-build/*
+!personal-build/build-and-install.sh
